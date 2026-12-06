@@ -5,9 +5,12 @@ mod idem;
 pub mod problem;
 mod routes;
 mod sse;
+mod tls;
+mod ws;
 
-use std::sync::Arc;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -24,8 +27,11 @@ use loop_proto::Code;
 use metrics_exporter_prometheus::PrometheusHandle;
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, watch};
+use tower_http::compression::CompressionLayer;
+use tower_http::cors::{AllowOrigin, CorsLayer};
+use tracing::Instrument;
 
-use self::auth::Tokens;
+use self::auth::{Principal, Tokens};
 use self::problem::{ApiError, REQUEST_ID};
 use crate::config::{Config, Http};
 
@@ -52,19 +58,25 @@ pub struct App {
     /// The effective config (`GET /v1/admin/config`), swapped on reload.
     pub config: arc_swap::ArcSwap<Config>,
     pub started: Instant,
+    /// Browser tickets: id → (caller, expiry). Single use.
+    tickets: Mutex<HashMap<String, (Principal, Instant)>>,
+    /// HTTPS when `tls_cert` / `tls_key` are set (swapped on reload).
+    tls: Option<arc_swap::ArcSwap<tokio_rustls::rustls::ServerConfig>>,
 }
 
 pub type St = Arc<App>;
 
 impl App {
-    #[must_use]
+    /// # Errors
+    /// Unreadable or invalid TLS files.
     pub fn new(
         db: Arc<Db>,
         cfg: &Config,
         stop: watch::Receiver<bool>,
         metrics: Option<PrometheusHandle>,
-    ) -> St {
-        Arc::new(Self {
+    ) -> Result<St, String> {
+        let tls = tls::load(&cfg.http)?.map(arc_swap::ArcSwap::from_pointee);
+        Ok(Arc::new(Self {
             db,
             http: cfg.http.clone(),
             key_max: cfg.limits.key_max_bytes,
@@ -83,18 +95,116 @@ impl App {
             metrics,
             config: arc_swap::ArcSwap::from_pointee(cfg.clone()),
             started: Instant::now(),
-        })
+            tickets: Mutex::new(HashMap::new()),
+            tls,
+        }))
     }
 
-    /// Applies what a reload may change: tokens.
+    /// Applies what a reload may change: tokens and the TLS certificate.
     pub fn reload(&self, cfg: &Config) {
         self.tokens.set(&cfg.auth.tokens);
+        if let Some(cur) = &self.tls {
+            match tls::load(&cfg.http) {
+                Ok(Some(c)) => cur.store(Arc::new(c)),
+                Ok(None) => tracing::warn!("reload: TLS can't be turned off without a restart"),
+                Err(e) => tracing::warn!("reload: keeping the old certificate: {e}"),
+            }
+        }
         self.config.store(Arc::new(cfg.clone()));
+    }
+
+    /// A single-use ticket for `p` (browsers can't send headers with
+    /// `EventSource` / `WebSocket`).
+    fn ticket(&self, p: Principal) -> String {
+        let id = format!("lt_{}", crate::tokens::random(32));
+        let mut g = self.tickets.lock().expect("tickets");
+        let now = Instant::now();
+        g.retain(|_, (_, exp)| *exp > now);
+        g.insert(
+            id.clone(),
+            (p, now + Duration::from_secs(self.http.ticket_ttl_secs)),
+        );
+        id
+    }
+
+    fn redeem(&self, id: &str) -> Option<Principal> {
+        let (p, exp) = self.tickets.lock().expect("tickets").remove(id)?;
+        (exp > Instant::now()).then_some(p)
     }
 
     fn stopping(&self) -> bool {
         *self.stop.borrow()
     }
+}
+
+/// The OpenAPI document (docs/openapi.json; served at `/v1/openapi.json`).
+#[must_use]
+pub fn openapi() -> utoipa::openapi::OpenApi {
+    let (_, doc) = routes::public_routes(true)
+        .merge(routes::request_routes())
+        .merge(sse::routes())
+        .split_for_parts();
+    finish(doc)
+}
+
+/// Title, auth scheme, and a problem+json default response on every operation.
+fn finish(mut doc: utoipa::openapi::OpenApi) -> utoipa::openapi::OpenApi {
+    use utoipa::openapi::security::{
+        HttpAuthScheme, HttpBuilder, SecurityRequirement, SecurityScheme,
+    };
+    use utoipa::openapi::{ContentBuilder, Ref, ResponseBuilder};
+    doc.info = utoipa::openapi::InfoBuilder::new()
+        .title("loop HTTP API")
+        .version(env!("CARGO_PKG_VERSION"))
+        .description(Some(
+            "Time-keyed state with events. Reference: docs/http.md.",
+        ))
+        .build();
+    let mut c = doc.components.take().unwrap_or_default();
+    c.schemas.insert(
+        "Problem".into(),
+        <problem::Problem as utoipa::PartialSchema>::schema(),
+    );
+    c.add_security_scheme(
+        "token",
+        SecurityScheme::Http(
+            HttpBuilder::new()
+                .scheme(HttpAuthScheme::Bearer)
+                .description(Some("`loop_...` token (`loop token create`)"))
+                .build(),
+        ),
+    );
+    doc.components = Some(c);
+    doc.security = Some(vec![SecurityRequirement::new(
+        "token",
+        Vec::<String>::new(),
+    )]);
+    let problem = ResponseBuilder::new()
+        .description("Error (RFC 9457)")
+        .content(
+            "application/problem+json",
+            ContentBuilder::new()
+                .schema(Some(Ref::from_schema_name("Problem")))
+                .build(),
+        )
+        .build();
+    for item in doc.paths.paths.values_mut() {
+        for op in [
+            &mut item.get,
+            &mut item.put,
+            &mut item.post,
+            &mut item.delete,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            op.responses
+                .responses
+                .entry("default".into())
+                .or_insert_with(|| problem.clone().into());
+        }
+    }
+    doc
 }
 
 /// The whole route table with its layers.
@@ -103,13 +213,102 @@ pub fn router(st: St) -> Router {
     let api = limited
         .merge(sse::routes())
         .layer(from_fn_with_state(st.clone(), authenticate));
-    routes::public_routes(&st)
+    let (r, doc) = routes::public_routes(st.http.metrics_public)
         .merge(api)
+        .split_for_parts();
+    let spec = finish(doc).to_json().expect("openapi json");
+    let mut r = r
+        .route(
+            "/v1/openapi.json",
+            axum::routing::get(move || async move {
+                ([(header::CONTENT_TYPE, "application/json")], spec)
+            }),
+        )
         .fallback(routes::not_found)
         .method_not_allowed_fallback(routes::method_not_allowed)
-        .layer(DefaultBodyLimit::max(st.http.body_max_bytes as usize))
-        .layer(from_fn_with_state(st.clone(), request_id))
-        .with_state(st)
+        .layer(DefaultBodyLimit::max(st.http.body_max_bytes as usize));
+    if st.http.compression {
+        // The default predicate skips event streams and tiny bodies.
+        r = r.layer(CompressionLayer::new());
+    }
+    r = r.layer(from_fn_with_state(st.clone(), request_id));
+    if let Some(c) = cors(&st.http.allowed_origins) {
+        r = r.layer(c);
+    }
+    r.with_state(st)
+}
+
+/// Loads the TLS files the way `serve` does (for `loop config check` and tests).
+///
+/// # Errors
+/// See `tls::load`.
+pub fn tls_check(h: &Http) -> Result<(), String> {
+    tls::load(h).map(drop)
+}
+
+fn cors(origins: &[String]) -> Option<CorsLayer> {
+    use axum::http::{HeaderName, Method};
+    if origins.is_empty() {
+        return None;
+    }
+    let allow = if origins.iter().any(|o| o == "*") {
+        AllowOrigin::any()
+    } else {
+        AllowOrigin::list(origins.iter().filter_map(|o| HeaderValue::from_str(o).ok()))
+    };
+    let h = |names: &[&'static str]| {
+        names
+            .iter()
+            .map(|n| HeaderName::from_static(n))
+            .collect::<Vec<_>>()
+    };
+    Some(
+        CorsLayer::new()
+            .allow_origin(allow)
+            .allow_methods([
+                Method::GET,
+                Method::HEAD,
+                Method::PUT,
+                Method::POST,
+                Method::DELETE,
+            ])
+            .allow_headers(h(&[
+                "authorization",
+                "content-type",
+                "if-match",
+                "if-none-match",
+                "idempotency-key",
+                "last-event-id",
+                "x-request-id",
+                "traceparent",
+            ]))
+            .expose_headers(h(&[
+                "etag",
+                "link",
+                "retry-after",
+                "x-request-id",
+                "idempotent-replayed",
+            ]))
+            .max_age(Duration::from_secs(3600)),
+    )
+}
+
+/// The trace id of a valid W3C `traceparent` (`00-<32 hex>-<16 hex>-<2 hex>`).
+fn trace_id(h: &axum::http::HeaderMap) -> Option<String> {
+    let v = h.get("traceparent")?.to_str().ok()?;
+    let p: Vec<&str> = v.split('-').collect();
+    let hex = |s: &str, n: usize| {
+        s.len() == n
+            && s.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    };
+    let ok = p.len() >= 4
+        && hex(p[0], 2)
+        && p[0] != "ff"
+        && hex(p[1], 32)
+        && hex(p[2], 16)
+        && hex(p[3], 2);
+    (ok && p[1] != "0".repeat(32) && p[2] != "0".repeat(16)).then(|| p[1].to_owned())
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -134,14 +333,19 @@ async fn request_id(State(st): State<St>, req: Request, next: Next) -> Response 
         .filter(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_graphic()))
         .map_or_else(new_id, str::to_owned);
     let (method, path) = (req.method().clone(), req.uri().path().to_owned());
+    let trace = trace_id(req.headers()).unwrap_or_default();
     let t = Instant::now();
-    let mut resp = REQUEST_ID.scope(id.clone(), next.run(req)).await;
+    let span = tracing::info_span!("http", request_id = %id, trace_id = %trace);
+    let mut resp = REQUEST_ID
+        .scope(id.clone(), next.run(req))
+        .instrument(span)
+        .await;
     if let Ok(v) = HeaderValue::from_str(&id) {
         resp.headers_mut().insert("x-request-id", v);
     }
     if st.access_log {
         // The path only: query strings may carry tickets (P9b).
-        tracing::info!(target: "loop::access", %method, path, status = resp.status().as_u16(), us = t.elapsed().as_micros(), request_id = %id);
+        tracing::info!(target: "loop::access", %method, path, status = resp.status().as_u16(), us = t.elapsed().as_micros(), request_id = %id, trace_id = %trace);
     }
     resp
 }
@@ -156,7 +360,22 @@ async fn authenticate(
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok());
-    let p = st.tokens.check(h)?;
+    // Stream routes also take `?ticket=` (from `POST /v1/tickets`).
+    let path = req.uri().path();
+    let stream = path == "/v1/watch"
+        || path == "/v1/ws"
+        || (path.starts_with("/v1/subs/") && path.ends_with("/events"));
+    let ticket = req
+        .uri()
+        .query()
+        .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("ticket=")))
+        .filter(|_| h.is_none() && stream && req.method() == axum::http::Method::GET);
+    let p = match ticket {
+        Some(t) => st.redeem(t).ok_or_else(|| {
+            ApiError::new(Code::WrongCredentials, "unknown, used or expired ticket")
+        })?,
+        None => st.tokens.check(h)?,
+    };
     req.extensions_mut().insert(p);
     Ok(next.run(req).await)
 }
@@ -192,6 +411,7 @@ pub async fn run(listener: TcpListener, st: St, mut stop: watch::Receiver<bool>,
         .max_header_list_size(h.header_max_bytes);
     let graceful = GracefulShutdown::new();
     let conns = Arc::new(Semaphore::new(h.max_connections as usize));
+    let handshake = Duration::from_millis(h.header_read_timeout_ms);
     loop {
         tokio::select! {
             r = listener.accept() => {
@@ -207,10 +427,18 @@ pub async fn run(listener: TcpListener, st: St, mut stop: watch::Receiver<bool>,
                     continue;
                 };
                 let _ = s.set_nodelay(true);
-                let conn = b.serve_connection_with_upgrades(TokioIo::new(s), TowerToHyperService::new(app.clone()));
-                let conn = graceful.watch(conn.into_owned());
+                let (b, svc, watcher) = (b.clone(), TowerToHyperService::new(app.clone()), graceful.watcher());
+                let tls = st.tls.as_ref().map(|c| tokio_rustls::TlsAcceptor::from(c.load_full()));
                 tokio::spawn(async move {
-                    if let Err(e) = conn.await {
+                    let r = match tls {
+                        None => watcher.watch(b.serve_connection_with_upgrades(TokioIo::new(s), svc).into_owned()).await,
+                        Some(acc) => match tokio::time::timeout(handshake, acc.accept(s)).await {
+                            Ok(Ok(t)) => watcher.watch(b.serve_connection_with_upgrades(TokioIo::new(t), svc).into_owned()).await,
+                            Ok(Err(e)) => Err(e.into()),
+                            Err(_) => Err("TLS handshake timed out".into()),
+                        },
+                    };
+                    if let Err(e) = r {
                         tracing::debug!(%peer, "http connection: {e}");
                     }
                     drop(permit);
@@ -223,5 +451,32 @@ pub async fn run(listener: TcpListener, st: St, mut stop: watch::Receiver<bool>,
     tokio::select! {
         () = graceful.shutdown() => {}
         () = tokio::time::sleep(grace) => tracing::warn!("http connections did not drain within {grace:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn traceparent() {
+        let h = |v: &str| {
+            let mut m = axum::http::HeaderMap::new();
+            m.insert("traceparent", v.parse().unwrap());
+            super::trace_id(&m)
+        };
+        let id = "4bf92f3577b34da6a3ce929d0e0e4736";
+        assert_eq!(
+            h(&format!("00-{id}-00f067aa0ba902b7-01")).as_deref(),
+            Some(id)
+        );
+        assert_eq!(
+            h(&format!("00-{}-00f067aa0ba902b7-01", "0".repeat(32))),
+            None
+        );
+        assert_eq!(h("00-short-00f067aa0ba902b7-01"), None);
+        assert_eq!(h(&format!("ff-{id}-00f067aa0ba902b7-01")), None);
+        assert_eq!(
+            h(&format!("00-{}-00f067aa0ba902b7-01", id.to_uppercase())),
+            None
+        );
     }
 }

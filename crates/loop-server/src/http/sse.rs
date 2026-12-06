@@ -5,18 +5,19 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Extension;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use axum::{Extension, Router};
 use futures_util::stream::{self, Stream, StreamExt};
 use loop_core::{Cursor, Delivery, Event, Overflow};
 use loop_proto::Code;
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::OwnedSemaphorePermit;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
 
 use super::St;
 use super::auth::{Need, Principal};
@@ -24,13 +25,14 @@ use super::problem::{ApiError, Result};
 use super::routes::{Opts, P, Q, fetch_wait, filter, need_filter, need_sub};
 use crate::json::Out;
 
-pub fn routes() -> Router<St> {
-    Router::new()
-        .route("/v1/watch", get(watch))
-        .route("/v1/subs/{name}/events", get(sub_events))
+pub fn routes() -> OpenApiRouter<St> {
+    OpenApiRouter::new()
+        .routes(routes!(watch))
+        .routes(routes!(super::ws::ws))
+        .routes(routes!(sub_events))
 }
 
-fn permit(st: &St) -> Result<OwnedSemaphorePermit> {
+pub fn permit(st: &St) -> Result<OwnedSemaphorePermit> {
     if st.stopping() {
         return Err(ApiError::new(Code::Unavailable, "shutting down"));
     }
@@ -74,16 +76,18 @@ fn due(out: &Out, e: &Event, id: String) -> SseEvent {
         .data(out.event(e).to_string())
 }
 
-#[derive(Deserialize)]
-struct WatchQ {
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct WatchQ {
     #[serde(default)]
-    filter: String,
+    pub filter: String,
     /// Resume after this cursor (or send `Last-Event-ID`).
-    cursor: Option<String>,
+    pub cursor: Option<String>,
 }
 
 /// `GET /v1/watch?filter=` : `due` events (`id:` = resume cursor), `lagged`,
 /// `reset` (history trimmed past the cursor: resuming from now).
+#[utoipa::path(get, path = "/v1/watch", tag = "events", summary = "Watch due events (SSE).", params(Opts, WatchQ, ("Last-Event-ID" = Option<String>, Header, description = "Resume after this cursor")), responses((status = 200, description = "`due`, `lagged` and `reset` events", body = String, content_type = "text/event-stream")))]
 async fn watch(
     State(st): State<St>,
     Extension(p): Extension<Principal>,
@@ -132,13 +136,15 @@ async fn watch(
     Ok(respond(&st, s))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 struct SubQ {
     consumer: Option<String>,
 }
 
 /// `GET /v1/subs/{name}/events`: the subscription's events as `due`
 /// (`id:` = event id; ack each with `POST /v1/subs/{name}/ack`).
+#[utoipa::path(get, path = "/v1/subs/{name}/events", tag = "events", summary = "A subscription's events (SSE).", params(("name" = String, Path, description = "Subscription name"), Opts, SubQ), responses((status = 200, description = "`due` events", body = String, content_type = "text/event-stream")))]
 async fn sub_events(
     State(st): State<St>,
     Extension(p): Extension<Principal>,

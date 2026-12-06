@@ -94,6 +94,19 @@ pub struct Http {
     pub idempotency_ttl_secs: u64,
     /// Serve `/metrics` without a token.
     pub metrics_public: bool,
+    /// Browser origins allowed by CORS and the WebSocket `Origin` check
+    /// (`https://app.example.com`; `*` = any). Empty: none.
+    pub allowed_origins: Vec<String>,
+    /// gzip responses when the client accepts it (never event streams).
+    pub compression: bool,
+    /// PEM certificate chain and key: HTTPS instead of HTTP. Reloaded on SIGHUP.
+    pub tls_cert: Option<PathBuf>,
+    pub tls_key: Option<PathBuf>,
+    pub ws_ping_secs: u64,
+    /// Largest message a WebSocket client may send.
+    pub ws_max_message_bytes: u32,
+    /// Lifetime of a `POST /v1/tickets` ticket (single use).
+    pub ticket_ttl_secs: u64,
 }
 
 impl Default for Http {
@@ -112,6 +125,13 @@ impl Default for Http {
             sse_retry_ms: 3000,
             idempotency_ttl_secs: 86_400,
             metrics_public: true,
+            allowed_origins: Vec::new(),
+            compression: true,
+            tls_cert: None,
+            tls_key: None,
+            ws_ping_secs: 30,
+            ws_max_message_bytes: 64 << 10,
+            ticket_ttl_secs: 30,
         }
     }
 }
@@ -526,6 +546,9 @@ impl Config {
                     "http.listen: {addr} is not a loopback address; add [[auth.tokens]] (see `loop token create`) first"
                 ));
             }
+        }
+        if self.http.tls_cert.is_some() != self.http.tls_key.is_some() {
+            return bad("http.tls_cert and http.tls_key go together".into());
         }
         for t in &self.auth.tokens {
             if t.sha256.len() != 64

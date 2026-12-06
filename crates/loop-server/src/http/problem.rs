@@ -105,3 +105,18 @@ impl IntoResponse for ApiError {
 }
 
 pub type Result<T> = std::result::Result<T, ApiError>;
+
+/// RFC 9457 problem details (the schema of every error response).
+#[derive(utoipa::ToSchema)]
+#[allow(dead_code)]
+pub struct Problem {
+    /// Always `about:blank`.
+    #[schema(rename = "type")]
+    ty: String,
+    title: String,
+    status: u16,
+    detail: String,
+    /// Stable error code, e.g. `NOT_FOUND`, `CONFLICT` (docs/protocol.md).
+    code: String,
+    request_id: String,
+}

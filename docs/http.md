@@ -6,6 +6,10 @@ Routes live under `/v1`.
 - **Request bodies:** JSON, with `Content-Type: application/json`.
 - **Keys in paths:** percent-encoded, so `jobs/a` is `/v1/keys/jobs%2Fa`. Keys may contain any characters.
 - **Errors:** RFC 9457 `application/problem+json`, with fields `type`, `title`, `status`, `detail`, `code` and `request_id`. The codes are listed in docs/protocol.md.
+- **OpenAPI 3.1:** `GET /v1/openapi.json`, also checked in as docs/openapi.json. It is generated from the handlers, and a test fails when the file is stale (`UPDATE_OPENAPI=1 cargo test -p loop-server --test http openapi` rewrites it).
+- **HTTPS:** set `[http] tls_cert` and `tls_key` (PEM). HTTP/2 is negotiated with ALPN. A new certificate is picked up on SIGHUP.
+- **Tracing:** a valid W3C `traceparent` header puts its trace id on the request's log lines (`trace_id`), next to `request_id`.
+- **Compression:** gzip for clients that send `Accept-Encoding: gzip` (`[http] compression`). Event streams are not compressed.
 
 ## Auth
 
@@ -22,7 +26,12 @@ Routes live under `/v1`.
   - unknown token: `401 WRONG_CREDENTIALS`
   - missing scope: `403 FORBIDDEN`
   - over `rate_per_sec`: `429 RATE_LIMITED` with `Retry-After`
-- `/health`, `/livez`, `/ready`, `/readyz` and `/metrics` (with `metrics_public`) need no token.
+- `/health`, `/livez`, `/ready`, `/readyz`, `/v1/openapi.json` and `/metrics` (with `metrics_public`) need no token.
+
+### Browsers
+
+- **CORS:** list the page origins in `[http] allowed_origins` (`"*"` allows any). Preflights are answered, and the headers the API uses (`ETag`, `Link`, `Retry-After`, `X-Request-Id`) are exposed.
+- **Tickets:** `EventSource` and `WebSocket` can't send an `Authorization` header. `POST /v1/tickets` (with the token) returns `{"ticket", "expires_in_secs"}`. Pass it as `?ticket=` on `/v1/watch`, `/v1/ws` or `/v1/subs/{name}/events`. A ticket works once, carries the token's scopes, expires after `ticket_ttl_secs`, and is accepted nowhere else. The access log records the path only, so tickets don't reach the logs.
 
 ## Common query options
 
@@ -94,6 +103,20 @@ Paged routes accept `limit` (at most `[limits] list_max`) and return `{items, ne
 - The server sends a keep-alive comment every `sse_keepalive_secs` and `retry:` set to `sse_retry_ms`.
 - More than `max_streams` open streams gets `503 OVERLOADED`.
 - Browsers allow about 6 HTTP/1.1 connections per origin, so put the API behind HTTP/2 for many streams.
+
+### WebSocket
+
+`GET /v1/ws?filter=&cursor=` is the same watch over a WebSocket. The server sends JSON text messages:
+
+- `{"type": "due", "cursor", "event"}`
+- `{"type": "lagged", "dropped"}`
+- `{"type": "reset", "shard"}`
+
+- **Origin:** a browser `Origin` must be in `allowed_origins`, otherwise `403`. Clients that send no `Origin` are not checked.
+- **Pings:** sent every `ws_ping_secs`.
+- **Client messages:** anything the client sends besides pongs and close is ignored. Messages over `ws_max_message_bytes` close the connection.
+- **Close codes:** a client too slow for `[events] subscriber_queue` gets `lagged`, then close `1013`. Shutdown closes with `1001`.
+- **Limits:** WebSockets count against `max_streams`.
 
 ## Subscriptions
 

@@ -20,6 +20,8 @@ pub enum ServeError {
     Bind { path: String, err: std::io::Error },
     #[error("{0}")]
     Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Tls(String),
 }
 
 /// Sends a `sd_notify` message when started by systemd (`$NOTIFY_SOCKET`).
@@ -90,7 +92,7 @@ pub fn serve(
         let grace = Duration::from_millis(cfg.server.shutdown_timeout_ms);
         let ctx = Arc::new(unix::Ctx::new(db.clone(), cfg));
         let unix_task = tokio::spawn(unix::run(listener, ctx, stop_rx.clone()));
-        let app = crate::http::App::new(db.clone(), cfg, stop_rx.clone(), metrics);
+        let app = crate::http::App::new(db.clone(), cfg, stop_rx.clone(), metrics).map_err(ServeError::Tls)?;
         let http_task = tcp.map(|l| tokio::spawn(crate::http::run(l, app.clone(), stop_rx, grace)));
         let watchdog = env
             .get("WATCHDOG_USEC")

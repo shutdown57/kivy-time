@@ -7,8 +7,8 @@ use axum::body::Bytes;
 use axum::extract::{FromRequest, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
-use axum::{Extension, Json, Router};
+use axum::routing::{get, post};
+use axum::{Extension, Json};
 use jiff::tz::TimeZone;
 use loop_core::engine::RangeCursor;
 use loop_core::schedule::CatchUp;
@@ -21,66 +21,66 @@ use loop_proto::Code;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value as J, json};
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
 
 use super::auth::{Need, Principal};
 use super::idem::Begin;
-use super::problem::{ApiError, Result};
+use super::problem::{ApiError, Problem, Result};
 use super::{St, idem};
 use crate::input;
 use crate::json::{self, Out};
 
-pub fn public_routes(st: &St) -> Router<St> {
-    let r = Router::new()
-        .route("/health", get(health))
+pub fn public_routes(metrics_public: bool) -> OpenApiRouter<St> {
+    let r = OpenApiRouter::new()
+        .routes(routes!(health))
         .route("/livez", get(health))
-        .route("/ready", get(ready))
+        .routes(routes!(ready))
         .route("/readyz", get(ready));
-    if st.http.metrics_public {
-        r.route("/metrics", get(metrics))
+    if metrics_public {
+        r.routes(routes!(metrics))
     } else {
         r
     }
 }
 
-pub fn request_routes() -> Router<St> {
-    let mut r = Router::new()
-        .route("/v1/keys", get(list_keys))
-        .route("/v1/keys/{key}", put(put_key).get(get_key).delete(del_key))
-        .route("/v1/keys/{key}/defer", post(defer))
-        .route("/v1/keys/{key}/entries", post(append).get(entries))
-        .route(
-            "/v1/keys/{key}/entries/{entry_id}",
-            axum::routing::delete(del_entry),
-        )
-        .route("/v1/at", get(at))
-        .route("/v1/range", get(range))
-        .route("/v1/next", get(next))
-        .route("/v1/txn", post(txn))
-        .route("/v1/batch", post(batch))
-        .route("/v1/subs", post(sub_create).get(sub_list))
-        .route("/v1/subs/{name}", get(sub_info).delete(sub_delete))
-        .route("/v1/subs/{name}/read", post(sub_read))
-        .route("/v1/subs/{name}/ack", post(sub_ack))
-        .route("/v1/subs/{name}/nack", post(sub_nack))
-        .route("/v1/subs/{name}/claim", post(sub_claim))
-        .route("/v1/subs/{name}/dlq", get(sub_dlq).post(sub_dlq_apply))
-        .route("/v1/time/convert", get(time_convert))
-        .route("/v1/admin/reload", post(admin_reload))
-        .route("/v1/admin/flush", post(admin_flush))
-        .route("/v1/admin/snapshot", post(admin_snapshot))
+pub fn request_routes() -> OpenApiRouter<St> {
+    OpenApiRouter::new()
+        .routes(routes!(list_keys))
+        .routes(routes!(put_key, get_key, del_key))
+        .routes(routes!(defer))
+        .routes(routes!(append, entries))
+        .routes(routes!(del_entry))
+        .routes(routes!(at))
+        .routes(routes!(range))
+        .routes(routes!(next))
+        .routes(routes!(txn))
+        .routes(routes!(batch))
+        .routes(routes!(sub_create, sub_list))
+        .routes(routes!(sub_info, sub_delete))
+        .routes(routes!(sub_read))
+        .routes(routes!(sub_ack))
+        .routes(routes!(sub_nack))
+        .routes(routes!(sub_claim))
+        .routes(routes!(sub_dlq, sub_dlq_apply))
+        .routes(routes!(time_convert))
+        .routes(routes!(admin_reload))
+        .routes(routes!(admin_flush))
+        .routes(routes!(admin_snapshot))
         .route("/v1/admin/compact", post(admin_snapshot))
-        .route("/v1/admin/stats", get(admin_stats))
-        .route("/v1/admin/info", get(admin_info))
-        .route("/v1/admin/config", get(admin_config));
-    // `metrics_public = false`: behind the token, admin scope.
-    r = r.route("/v1/admin/metrics", get(metrics_admin));
-    r
+        .routes(routes!(admin_stats))
+        .routes(routes!(admin_info))
+        .routes(routes!(admin_config))
+        // For `metrics_public = false`: behind the token, admin scope.
+        .routes(routes!(metrics_admin))
+        .routes(routes!(ticket))
 }
 
 // ---- common ----
 
 /// Options most routes take.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct Opts {
     pub time_format: Option<String>,
     pub tz: Option<String>,
@@ -401,10 +401,12 @@ pub fn need_filter(p: &Principal, need: Need, f: &Filter) -> Result<()> {
 
 // ---- health / metrics ----
 
+#[utoipa::path(get, path = "/health", tag = "health", summary = "Liveness (also `/livez`).", responses((status = 200, description = "Alive", body = serde_json::Value)), security(()))]
 async fn health(State(st): State<St>) -> Response {
     Json(json!({"status": "ok", "server_version": env!("CARGO_PKG_VERSION"), "shards": st.db.shards()})).into_response()
 }
 
+#[utoipa::path(get, path = "/ready", tag = "health", summary = "Readiness (also `/readyz`).", responses((status = 200, description = "Ready", body = serde_json::Value), (status = 503, description = "Shutting down", body = serde_json::Value)), security(()))]
 async fn ready(State(st): State<St>) -> Result<Response> {
     if st.stopping() {
         return Err(ApiError::new(Code::Unavailable, "shutting down"));
@@ -424,10 +426,12 @@ fn render_metrics(st: &St) -> Result<Response> {
         .into_response())
 }
 
+#[utoipa::path(get, path = "/metrics", tag = "health", summary = "Prometheus metrics, when `[http] metrics_public` is on.", responses((status = 200, description = "Prometheus metrics", body = String, content_type = "text/plain")), security(()))]
 async fn metrics(State(st): State<St>) -> Result<Response> {
     render_metrics(&st)
 }
 
+#[utoipa::path(get, path = "/v1/admin/metrics", tag = "admin", summary = "Prometheus metrics behind the admin scope.", responses((status = 200, description = "Prometheus metrics", body = String, content_type = "text/plain")))]
 async fn metrics_admin(
     State(st): State<St>,
     Extension(p): Extension<Principal>,
@@ -439,7 +443,7 @@ async fn metrics_admin(
 // ---- keys ----
 
 /// The body of `PUT /keys/{key}`, `POST /keys/{key}/entries` and txn/batch ops.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
 pub struct WriteBody {
     time: Option<J>,
     #[serde(default)]
@@ -491,6 +495,7 @@ impl super::App {
     }
 }
 
+#[utoipa::path(put, path = "/v1/keys/{key}", tag = "keys", summary = "Write a key.", params(("key" = String, Path, description = "The key, percent-encoded"), Opts, ("If-Match" = Option<String>, Header, description = "Compare-and-set on mod_rev"), ("If-None-Match" = Option<String>, Header, description = "`*`: create only")), request_body = WriteBody, responses((status = 200, description = "`{rev, seq, entry_id}`", body = serde_json::Value), (status = 412, description = "Condition failed", body = Problem, content_type = "application/problem+json")))]
 async fn put_key(
     State(st): State<St>,
     Extension(p): Extension<Principal>,
@@ -512,6 +517,7 @@ async fn put_key(
     Ok(resp)
 }
 
+#[utoipa::path(get, path = "/v1/keys/{key}", tag = "keys", summary = "Read a key (also HEAD).", params(("key" = String, Path, description = "The key, percent-encoded"), Opts), responses((status = 200, description = "The key and its latest entry", body = serde_json::Value)))]
 async fn get_key(
     State(st): State<St>,
     Extension(p): Extension<Principal>,
@@ -529,6 +535,7 @@ async fn get_key(
     Ok(r)
 }
 
+#[utoipa::path(delete, path = "/v1/keys/{key}", tag = "keys", summary = "Delete a key.", params(("key" = String, Path, description = "The key, percent-encoded"), Opts, ("If-Match" = Option<String>, Header, description = "Compare-and-set on mod_rev")), responses((status = 204, description = "Deleted")))]
 async fn del_key(
     State(st): State<St>,
     Extension(p): Extension<Principal>,
@@ -559,12 +566,13 @@ async fn del_key(
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 struct DeferBody {
     to: J,
 }
 
+#[utoipa::path(post, path = "/v1/keys/{key}/defer", tag = "keys", summary = "Move the pending entry.", params(("key" = String, Path, description = "The key, percent-encoded"), Opts), request_body = DeferBody, responses((status = 200, description = "OK", body = serde_json::Value)))]
 async fn defer(
     State(st): State<St>,
     Extension(p): Extension<Principal>,
@@ -587,6 +595,7 @@ async fn defer(
     Ok(Json(result_json(&r)).into_response())
 }
 
+#[utoipa::path(post, path = "/v1/keys/{key}/entries", tag = "keys", summary = "Append an entry to a history key.", params(("key" = String, Path, description = "The key, percent-encoded"), Opts), request_body = WriteBody, responses((status = 201, description = "Appended", body = serde_json::Value)))]
 async fn append(
     State(st): State<St>,
     Extension(p): Extension<Principal>,
@@ -600,7 +609,8 @@ async fn append(
     Ok((StatusCode::CREATED, Json(result_json(&r))).into_response())
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 struct PageQ {
     from: Option<String>,
     to: Option<String>,
@@ -613,6 +623,7 @@ struct PageQ {
     prefix: Option<String>,
 }
 
+#[utoipa::path(get, path = "/v1/keys/{key}/entries", tag = "keys", summary = "A key's entries.", params(("key" = String, Path, description = "The key, percent-encoded"), Opts, PageQ), responses((status = 200, description = "`{items, next_cursor}`", body = serde_json::Value)))]
 async fn entries(
     State(st): State<St>,
     Extension(p): Extension<Principal>,
@@ -652,6 +663,7 @@ async fn entries(
     ))
 }
 
+#[utoipa::path(delete, path = "/v1/keys/{key}/entries/{entry_id}", tag = "keys", summary = "Delete one entry.", params(("key" = String, Path, description = "The key, percent-encoded"), ("entry_id" = String, Path, description = "`time_ns:seq`"), Opts), responses((status = 204, description = "Deleted")))]
 async fn del_entry(
     State(st): State<St>,
     Extension(p): Extension<Principal>,
@@ -691,6 +703,7 @@ fn keyed(out: &Out, p: &Principal, items: &[(Key, loop_core::Entry)]) -> Vec<J> 
         .collect()
 }
 
+#[utoipa::path(get, path = "/v1/at", tag = "queries", summary = "Entries in the span `t` names.", params(Opts, PageQ), responses((status = 200, description = "`{items, next_cursor}`", body = serde_json::Value)))]
 async fn at(
     State(st): State<St>,
     Extension(p): Extension<Principal>,
@@ -712,6 +725,7 @@ async fn at(
     ))
 }
 
+#[utoipa::path(get, path = "/v1/range", tag = "queries", summary = "Entries with `from <= time < to`.", params(Opts, PageQ), responses((status = 200, description = "`{items, next_cursor}`", body = serde_json::Value)))]
 async fn range(
     State(st): State<St>,
     Extension(p): Extension<Principal>,
@@ -738,6 +752,7 @@ async fn range(
     ))
 }
 
+#[utoipa::path(get, path = "/v1/next", tag = "queries", summary = "The next pending entries.", params(Opts, PageQ), responses((status = 200, description = "The next pending entries", body = serde_json::Value)))]
 async fn next(
     State(st): State<St>,
     Extension(p): Extension<Principal>,
@@ -748,6 +763,7 @@ async fn next(
     Ok(Json(json!({"items": keyed(&st.out(&o)?, &p, &items)})).into_response())
 }
 
+#[utoipa::path(get, path = "/v1/keys", tag = "keys", summary = "Key names (only those the token can read).", params(Opts, PageQ), responses((status = 200, description = "`{items, next_cursor}`", body = serde_json::Value)))]
 async fn list_keys(
     State(st): State<St>,
     Extension(p): Extension<Principal>,
@@ -770,7 +786,7 @@ async fn list_keys(
 
 // ---- txn / batch ----
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct OpBody {
     op: String,
     key: String,
@@ -815,7 +831,7 @@ impl super::App {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 struct CondBody {
     key: String,
@@ -825,7 +841,7 @@ struct CondBody {
     ty: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 struct TxnBody {
     #[serde(default)]
@@ -833,7 +849,7 @@ struct TxnBody {
     ops: Vec<OpBody>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 struct BatchBody {
     ops: Vec<OpBody>,
@@ -893,6 +909,7 @@ async fn idempotent(
     }
 }
 
+#[utoipa::path(post, path = "/v1/txn", tag = "txn", summary = "All-or-nothing ops with conditions (one shard).", params(Opts, ("Idempotency-Key" = Option<String>, Header, description = "Replays the first response for this key (per token)")), request_body = TxnBody, responses((status = 200, description = "OK", body = serde_json::Value)))]
 async fn txn(
     State(st): State<St>,
     Extension(p): Extension<Principal>,
@@ -935,6 +952,7 @@ async fn txn(
     .await
 }
 
+#[utoipa::path(post, path = "/v1/batch", tag = "txn", summary = "Independent ops.", params(Opts, ("Idempotency-Key" = Option<String>, Header, description = "Replays the first response for this key (per token)")), request_body = BatchBody, responses((status = 200, description = "`{results}`", body = serde_json::Value)))]
 async fn batch(
     State(st): State<St>,
     Extension(p): Extension<Principal>,
@@ -971,7 +989,7 @@ async fn batch(
 
 // ---- subscriptions ----
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 struct SubBody {
     name: String,
@@ -1008,6 +1026,7 @@ pub fn need_sub(st: &St, p: &Principal, need: Need, name: &str) -> Result<SubCon
     Ok(cfg)
 }
 
+#[utoipa::path(post, path = "/v1/subs", tag = "subscriptions", summary = "Create a durable subscription.", request_body = SubBody, responses((status = 201, description = "Created", body = serde_json::Value)))]
 async fn sub_create(
     State(st): State<St>,
     Extension(p): Extension<Principal>,
@@ -1042,6 +1061,7 @@ async fn sub_create(
     Ok((StatusCode::CREATED, Json(sub_json(&s.name, &cfg))).into_response())
 }
 
+#[utoipa::path(get, path = "/v1/subs", tag = "subscriptions", summary = "List subscriptions.", responses((status = 200, description = "OK", body = serde_json::Value)))]
 async fn sub_list(State(st): State<St>, Extension(p): Extension<Principal>) -> Result<Response> {
     let items: Vec<J> = st
         .db
@@ -1053,6 +1073,7 @@ async fn sub_list(State(st): State<St>, Extension(p): Extension<Principal>) -> R
     Ok(Json(json!({ "items": items })).into_response())
 }
 
+#[utoipa::path(get, path = "/v1/subs/{name}", tag = "subscriptions", summary = "Subscription info with counts.", params(("name" = String, Path, description = "Subscription name")), responses((status = 200, description = "OK", body = serde_json::Value)))]
 async fn sub_info(
     State(st): State<St>,
     Extension(p): Extension<Principal>,
@@ -1067,6 +1088,7 @@ async fn sub_info(
     Ok(Json(j).into_response())
 }
 
+#[utoipa::path(delete, path = "/v1/subs/{name}", tag = "subscriptions", summary = "Delete a subscription.", params(("name" = String, Path, description = "Subscription name")), responses((status = 204, description = "Deleted")))]
 async fn sub_delete(
     State(st): State<St>,
     Extension(p): Extension<Principal>,
@@ -1077,7 +1099,7 @@ async fn sub_delete(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 struct ReadBody {
     consumer: Option<String>,
@@ -1111,6 +1133,7 @@ fn events_json(out: &Out, es: &[Arc<Event>]) -> J {
     json!({"items": es.iter().map(|e| out.event(e)).collect::<Vec<_>>()})
 }
 
+#[utoipa::path(post, path = "/v1/subs/{name}/read", tag = "subscriptions", summary = "Fetch events (long poll with `wait`).", params(("name" = String, Path, description = "Subscription name"), Opts), request_body = ReadBody, responses((status = 200, description = "OK", body = serde_json::Value)))]
 async fn sub_read(
     State(st): State<St>,
     Extension(p): Extension<Principal>,
@@ -1141,7 +1164,7 @@ async fn sub_read(
     Ok(Json(events_json(&st.out(&o)?, &got)).into_response())
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 struct AckBody {
     id: Option<String>,
@@ -1162,6 +1185,7 @@ impl AckBody {
     }
 }
 
+#[utoipa::path(post, path = "/v1/subs/{name}/ack", tag = "subscriptions", summary = "Acknowledge events.", params(("name" = String, Path, description = "Subscription name")), request_body = AckBody, responses((status = 200, description = "OK", body = serde_json::Value)))]
 async fn sub_ack(
     State(st): State<St>,
     Extension(p): Extension<Principal>,
@@ -1177,6 +1201,7 @@ async fn sub_ack(
     Ok(Json(json!({ "acked": acked })).into_response())
 }
 
+#[utoipa::path(post, path = "/v1/subs/{name}/nack", tag = "subscriptions", summary = "Redeliver events (after `delay`).", params(("name" = String, Path, description = "Subscription name")), request_body = AckBody, responses((status = 200, description = "OK", body = serde_json::Value)))]
 async fn sub_nack(
     State(st): State<St>,
     Extension(p): Extension<Principal>,
@@ -1199,7 +1224,7 @@ async fn sub_nack(
     Ok(Json(json!({ "nacked": nacked })).into_response())
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 struct ClaimBody {
     consumer: Option<String>,
@@ -1207,6 +1232,7 @@ struct ClaimBody {
     max: Option<u32>,
 }
 
+#[utoipa::path(post, path = "/v1/subs/{name}/claim", tag = "subscriptions", summary = "Take over idle in-flight events.", params(("name" = String, Path, description = "Subscription name"), Opts), request_body = ClaimBody, responses((status = 200, description = "OK", body = serde_json::Value)))]
 async fn sub_claim(
     State(st): State<St>,
     Extension(p): Extension<Principal>,
@@ -1232,6 +1258,7 @@ async fn sub_claim(
     Ok(Json(events_json(&st.out(&o)?, &got)).into_response())
 }
 
+#[utoipa::path(get, path = "/v1/subs/{name}/dlq", tag = "subscriptions", summary = "List the dead-letter queue.", params(("name" = String, Path, description = "Subscription name"), Opts), responses((status = 200, description = "OK", body = serde_json::Value)))]
 async fn sub_dlq(
     State(st): State<St>,
     Extension(p): Extension<Principal>,
@@ -1242,13 +1269,14 @@ async fn sub_dlq(
     Ok(Json(events_json(&st.out(&o)?, &st.db.dlq(&name))).into_response())
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 struct DlqBody {
     action: String,
     ids: Vec<String>,
 }
 
+#[utoipa::path(post, path = "/v1/subs/{name}/dlq", tag = "subscriptions", summary = "Replay or purge DLQ events.", params(("name" = String, Path, description = "Subscription name")), request_body = DlqBody, responses((status = 200, description = "OK", body = serde_json::Value)))]
 async fn sub_dlq_apply(
     State(st): State<St>,
     Extension(p): Extension<Principal>,
@@ -1277,12 +1305,14 @@ async fn sub_dlq_apply(
 
 // ---- time ----
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 struct ConvertQ {
     t: String,
     format: Option<String>,
 }
 
+#[utoipa::path(get, path = "/v1/time/convert", tag = "time", summary = "Parse and format a time.", params(Opts, ConvertQ), responses((status = 200, description = "OK", body = serde_json::Value)))]
 async fn time_convert(State(st): State<St>, Q(o): Q<Opts>, Q(q): Q<ConvertQ>) -> Result<Response> {
     let parsed = st.parse_time(&o, &q.t)?;
     let out = st.out(&Opts {
@@ -1299,8 +1329,23 @@ async fn time_convert(State(st): State<St>, Q(o): Q<Opts>, Q(q): Q<ConvertQ>) ->
     .into_response())
 }
 
+// ---- tickets ----
+
+/// A single-use ticket with the caller's scopes, for `?ticket=` on stream
+/// routes (browsers' `EventSource` / `WebSocket` can't send headers).
+#[utoipa::path(post, path = "/v1/tickets", tag = "auth", summary = "A single-use ticket for `?ticket=` on stream routes.", responses((status = 201, description = "`{ticket, expires_in_secs}`", body = serde_json::Value)))]
+async fn ticket(State(st): State<St>, Extension(p): Extension<Principal>) -> Result<Response> {
+    let t = st.ticket(p);
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({"ticket": t, "expires_in_secs": st.http.ticket_ttl_secs})),
+    )
+        .into_response())
+}
+
 // ---- admin ----
 
+#[utoipa::path(post, path = "/v1/admin/reload", tag = "admin", summary = "Reload the config (SIGHUP).", responses((status = 200, description = "OK", body = serde_json::Value)))]
 async fn admin_reload(Extension(p): Extension<Principal>) -> Result<Response> {
     p.need_all(Need::Admin)?;
     // Same path as `systemctl reload`: SIGHUP to ourselves.
@@ -1309,12 +1354,14 @@ async fn admin_reload(Extension(p): Extension<Principal>) -> Result<Response> {
     Ok((StatusCode::ACCEPTED, Json(json!({"reloading": true}))).into_response())
 }
 
+#[utoipa::path(post, path = "/v1/admin/flush", tag = "admin", summary = "Wait until everything written is durable.", responses((status = 200, description = "OK", body = serde_json::Value)))]
 async fn admin_flush(State(st): State<St>, Extension(p): Extension<Principal>) -> Result<Response> {
     p.need_all(Need::Admin)?;
     st.db.flush().await?;
     Ok(Json(json!({"flushed": true})).into_response())
 }
 
+#[utoipa::path(post, path = "/v1/admin/snapshot", tag = "admin", summary = "Snapshot every shard (also `/v1/admin/compact`).", responses((status = 200, description = "OK", body = serde_json::Value)))]
 async fn admin_snapshot(
     State(st): State<St>,
     Extension(p): Extension<Principal>,
@@ -1328,11 +1375,13 @@ fn stats_json(st: &St) -> J {
     json!({"rev": s.rev, "keys": s.keys, "entries": s.entries, "pending": s.pending})
 }
 
+#[utoipa::path(get, path = "/v1/admin/stats", tag = "admin", summary = "Counters.", responses((status = 200, description = "OK", body = serde_json::Value)))]
 async fn admin_stats(State(st): State<St>, Extension(p): Extension<Principal>) -> Result<Response> {
     p.need_all(Need::Admin)?;
     Ok(Json(stats_json(&st)).into_response())
 }
 
+#[utoipa::path(get, path = "/v1/admin/info", tag = "admin", summary = "Version, uptime, layout.", responses((status = 200, description = "OK", body = serde_json::Value)))]
 async fn admin_info(State(st): State<St>, Extension(p): Extension<Principal>) -> Result<Response> {
     p.need_all(Need::Admin)?;
     let mut j = stats_json(&st);
@@ -1343,6 +1392,7 @@ async fn admin_info(State(st): State<St>, Extension(p): Extension<Principal>) ->
     Ok(Json(j).into_response())
 }
 
+#[utoipa::path(get, path = "/v1/admin/config", tag = "admin", summary = "The effective config.", responses((status = 200, description = "Effective config", body = String, content_type = "application/toml")))]
 async fn admin_config(
     State(st): State<St>,
     Extension(p): Extension<Principal>,

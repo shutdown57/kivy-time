@@ -799,6 +799,36 @@ loop set|append|get|history|del|cas|exists|at|range|next|keys|defer|watch|ack|na
 - Mutation check: ignoring prefix scopes fails the auth test.
 - **P9b (next)**: WebSocket (`/ws`: Origin check, ping, max message size, bounded queue), `/tickets` for browsers (query string dropped from logs), TLS (axum-server/rustls), utoipa + `docs/openapi.json` with a diff check, CORS, compression, `traceparent`.
 
+**Built in P9b (rev 3): WebSocket, browsers, TLS, OpenAPI.**
+- `/v1/ws` (axum ws):
+  - The same watch as SSE, as JSON messages.
+  - `Origin` checked against `[http] allowed_origins`; ping every `ws_ping_secs`; `max_message_size` / `max_frame_size` = `ws_max_message_bytes`.
+  - The bounded queue is the subscription's (`subscriber_queue`): overflow sends `lagged`, then closes with 1013. Shutdown closes with 1001.
+  - Counts against `max_streams`.
+- `POST /v1/tickets`: single-use (removed when redeemed), carries the token's scopes, `ticket_ttl_secs`. Accepted only as `?ticket=` on GET stream routes and only without an `Authorization` header. The access log already records only the path.
+- TLS:
+  - tokio-rustls with **aws-lc-rs**: the ring provider is deprecated in rustls 0.23 because it has no post-quantum key exchange.
+  - PEM via rustls-pki-types; ALPN `h2`, `http/1.1`.
+  - The handshake runs in the connection task with the header-read timeout, and the graceful `watcher()` covers the connection after it.
+  - The certificate is swapped on SIGHUP (bad files keep the old one). Turning TLS on or off needs a restart.
+  - Chose this instead of axum-server so the hyper-util builder (limits, graceful) stays.
+- CORS and gzip via tower-http 0.7 (both off for event streams by tower-http's own predicate; CORS only when `allowed_origins` is set).
+- `traceparent`: the trace id is validated and recorded in the request span and the access log. Not exported anywhere; an OTLP exporter comes with P14 if wanted.
+- OpenAPI:
+  - The routers are utoipa-axum `OpenApiRouter`s, so routes and spec come from the same `#[utoipa::path]` annotations.
+  - `finish()` adds the bearer scheme, global security, and a `default` problem+json response.
+  - Served at `/v1/openapi.json` and checked in as `docs/openapi.json`. The test `openapi_is_current` fails on drift and also checks that every `$ref` resolves.
+  - Aliases (`/livez`, `/readyz`, `/admin/compact`) stay undocumented plain routes.
+  - **No spectral lint** (needs Node). Add it to CI if the spec gets external consumers.
+- Response bodies are documented as free-form JSON (`serde_json::Value`); request bodies and parameters have real schemas. Typed response structs can come when an SDK is generated from the spec.
+- Tests:
+  - tickets: single use, stream-only, scope
+  - CORS preflight, allow and deny; gzip on, and never on SSE
+  - WebSocket: Origin 403, ping, due, lagged + 1013
+  - HTTPS with an rcgen certificate; plain HTTP on the TLS port fails; bad key file is an error
+  - traceparent parsing; OpenAPI drift
+- Mutation check: skipping the Origin check fails the WebSocket test.
+
 ### P10: Webhooks and hook commands (`webhooks/`, `hooks.rs`)
 **Webhooks** follow the **Standard Webhooks** spec:
 - each webhook is a durable subscription delivered by HTTP POST (so it gets the retained log, `durable_rev` gating and the DLQ)

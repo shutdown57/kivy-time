@@ -18,15 +18,15 @@ fn base62(mut n: u64, width: usize) -> String {
     String::from_utf8(s).expect("ascii")
 }
 
-/// A new random token.
+/// `n` random base62 characters.
 ///
 /// # Panics
 /// The OS random source failed.
 #[must_use]
-pub fn generate() -> String {
-    let mut body = String::with_capacity(BODY);
+pub fn random(n: usize) -> String {
+    let mut body = String::with_capacity(n);
     let mut buf = [0u8; 64];
-    while body.len() < BODY {
+    while body.len() < n {
         rustix::rand::getrandom(&mut buf, rustix::rand::GetRandomFlags::empty())
             .expect("getrandom");
         // Rejection sampling keeps every character equally likely.
@@ -34,9 +34,16 @@ pub fn generate() -> String {
             buf.iter()
                 .filter(|&&b| b < 248)
                 .map(|&b| char::from(ALPHABET[usize::from(b % 62)]))
-                .take(BODY - body.len()),
+                .take(n - body.len()),
         );
     }
+    body
+}
+
+/// A new random token.
+#[must_use]
+pub fn generate() -> String {
+    let body = random(BODY);
     let check = base62(u64::from(crc32c::crc32c(body.as_bytes())), CHECK);
     format!("{PREFIX}{body}{check}")
 }

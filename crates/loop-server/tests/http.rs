@@ -50,7 +50,7 @@ fn server(tweak: impl FnOnce(&mut Config)) -> Server {
         );
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
-        let app = http::App::new(db, &cfg, rx.clone(), None);
+        let app = http::App::new(db, &cfg, rx.clone(), None).unwrap();
         tokio::spawn(http::run(l, app, rx, Duration::from_secs(1)));
         addr
     });
@@ -98,15 +98,15 @@ impl Resp {
     }
 }
 
-fn dechunk(mut b: &str) -> String {
-    let mut out = String::new();
-    while let Some((len, rest)) = b.split_once("\r\n") {
-        let n = usize::from_str_radix(len.trim(), 16).unwrap_or(0);
+fn dechunk(mut b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    while let Some(p) = b.windows(2).position(|w| w == b"\r\n") {
+        let n = usize::from_str_radix(String::from_utf8_lossy(&b[..p]).trim(), 16).unwrap_or(0);
         if n == 0 {
             break;
         }
-        out.push_str(&rest[..n]);
-        b = &rest[n + 2..];
+        out.extend_from_slice(&b[p + 2..p + 2 + n]);
+        b = &b[p + 4 + n..];
     }
     out
 }
@@ -133,8 +133,12 @@ impl Server {
         s.write_all(r.as_bytes()).unwrap();
         let mut raw = Vec::new();
         s.read_to_end(&mut raw).unwrap();
-        let raw = String::from_utf8_lossy(&raw).to_string();
-        let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+        let split = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map_or(raw.len(), |p| p + 4);
+        let head = String::from_utf8_lossy(&raw[..split]).to_string();
+        let body = &raw[split..];
         let mut lines = head.lines();
         let status = lines
             .next()
@@ -153,11 +157,12 @@ impl Server {
             .any(|(k, v)| k.eq_ignore_ascii_case("transfer-encoding") && v == "chunked");
         Resp {
             status,
-            body: if chunked {
+            body: String::from_utf8_lossy(&if chunked {
                 dechunk(body)
             } else {
-                body.to_owned()
-            },
+                body.to_vec()
+            })
+            .to_string(),
             headers,
         }
     }
@@ -718,4 +723,245 @@ fn concurrency_limit_and_timeout() {
     // The wait is capped under the request timeout: an empty answer, not a 504.
     let held = hold.join().unwrap();
     assert!(held.starts_with("HTTP/1.1 200"), "{held}");
+}
+
+#[test]
+fn tickets_for_browsers() {
+    let (tok, cfg) = token("t", &["read:t/"], 0);
+    let s = server(|c| c.auth.tokens = vec![cfg]);
+    let auth = [("Authorization", tok.as_str())];
+    s.post("/v1/tickets", &json!({}))
+        .problem(401, "UNAUTHENTICATED");
+    let t = s.req("POST", "/v1/tickets", &auth, None).json()["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // A ticket works once, on stream routes only, with the token's scopes.
+    s.get(&format!("/v1/keys?ticket={t}"))
+        .problem(401, "UNAUTHENTICATED");
+    let ok = s.sse(
+        &format!("/v1/watch?filter=t/*&ticket={t}"),
+        &[],
+        Duration::from_millis(300),
+        |g| g.contains("retry:"),
+    );
+    assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+    s.get(&format!("/v1/watch?filter=t/*&ticket={t}"))
+        .problem(401, "WRONG_CREDENTIALS");
+    let t2 = s.req("POST", "/v1/tickets", &auth, None).json()["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    s.get(&format!("/v1/watch?filter=other&ticket={t2}"))
+        .problem(403, "FORBIDDEN");
+}
+
+#[test]
+fn cors_and_compression() {
+    let s = server(|c| c.http.allowed_origins = vec!["https://app.example".into()]);
+    let pre = s.req(
+        "OPTIONS",
+        "/v1/keys/a",
+        &[
+            ("Origin", "https://app.example"),
+            ("Access-Control-Request-Method", "PUT"),
+            ("Access-Control-Request-Headers", "content-type,if-match"),
+        ],
+        None,
+    );
+    assert!(pre.status < 300, "{pre:?}");
+    assert_eq!(
+        pre.header("access-control-allow-origin"),
+        Some("https://app.example")
+    );
+    assert!(
+        pre.header("access-control-allow-headers")
+            .unwrap()
+            .contains("if-match")
+    );
+    let other = s.req(
+        "GET",
+        "/health",
+        &[("Origin", "https://evil.example")],
+        None,
+    );
+    assert_eq!(other.header("access-control-allow-origin"), None);
+    let got = s.req("GET", "/health", &[("Origin", "https://app.example")], None);
+    assert_eq!(
+        got.header("access-control-allow-origin"),
+        Some("https://app.example")
+    );
+    assert!(
+        got.header("access-control-expose-headers")
+            .unwrap()
+            .contains("etag")
+    );
+
+    // Big JSON is gzipped when asked; event streams never are.
+    for i in 0..200 {
+        s.put(&format!("/v1/keys/k{i}"), &json!({"value": "x".repeat(50)}));
+    }
+    let gz = s.req(
+        "GET",
+        "/v1/keys?limit=200",
+        &[("Accept-Encoding", "gzip")],
+        None,
+    );
+    assert_eq!(
+        gz.header("content-encoding"),
+        Some("gzip"),
+        "{:?}",
+        gz.headers
+    );
+    let ev = s.sse(
+        "/v1/watch",
+        &[("Accept-Encoding", "gzip")],
+        Duration::from_millis(300),
+        |g| g.contains("retry:"),
+    );
+    assert!(!ev.to_lowercase().contains("content-encoding"), "{ev}");
+}
+
+#[test]
+fn websocket_watch() {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+    let s = server(|c| {
+        c.http.allowed_origins = vec!["https://ok.example".into()];
+        c.http.ws_ping_secs = 1;
+        c.events.subscriber_queue = 1;
+    });
+    let url = format!("ws://{}/v1/ws?filter=w/*", s.addr);
+    // A browser Origin not in the list is refused.
+    let mut bad = url.clone().into_client_request().unwrap();
+    bad.headers_mut()
+        .insert("origin", "https://evil.example".parse().unwrap());
+    let err =
+        s.rt.block_on(tokio_tungstenite::connect_async(bad))
+            .unwrap_err();
+    assert!(err.to_string().contains("403"), "{err}");
+
+    let mut req = url.into_client_request().unwrap();
+    req.headers_mut()
+        .insert("origin", "https://ok.example".parse().unwrap());
+    let (mut ws, _) =
+        s.rt.block_on(tokio_tungstenite::connect_async(req))
+            .unwrap();
+    s.put("/v1/keys/w%2F1", &json!({"time": soon(200), "value": 5}));
+    let (msgs, pinged) = s.rt.block_on(async {
+        let (mut msgs, mut pinged) = (Vec::new(), false);
+        let end = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < end && !(pinged && !msgs.is_empty()) {
+            match tokio::time::timeout_at(end, ws.next()).await {
+                Ok(Some(Ok(Message::Text(t)))) => msgs.push(serde_json::from_str::<J>(&t).unwrap()),
+                Ok(Some(Ok(Message::Ping(_)))) => pinged = true,
+                _ => {}
+            }
+        }
+        (msgs, pinged)
+    });
+    assert!(pinged, "server pings");
+    assert_eq!(msgs[0]["type"], "due");
+    assert_eq!(msgs[0]["event"]["value"], 5);
+    assert!(msgs[0]["cursor"].is_string());
+
+    // Overflow: 200 events fired at once into a queue of 1 → lagged, close 1013.
+    let ops: Vec<J> = (0..200)
+        .map(|i| json!({"op": "set", "key": format!("w/{i}"), "time": soon(300)}))
+        .collect();
+    assert_eq!(s.post("/v1/batch", &json!({"ops": ops})).status, 200);
+    let (lagged, code) = s.rt.block_on(async {
+        let mut lagged = false;
+        loop {
+            match tokio::time::timeout(Duration::from_secs(3), ws.next()).await {
+                Ok(Some(Ok(Message::Text(t)))) => lagged |= t.contains("\"lagged\""),
+                Ok(Some(Ok(Message::Close(f)))) => return (lagged, f.map(|f| u16::from(f.code))),
+                Ok(Some(Ok(_))) => {}
+                other => panic!("{other:?}"),
+            }
+        }
+    });
+    assert!(lagged);
+    assert_eq!(code, Some(1013));
+}
+
+#[test]
+fn https() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let dir = tempfile::tempdir().unwrap();
+    let ck = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let (cert, key) = (dir.path().join("cert.pem"), dir.path().join("key.pem"));
+    std::fs::write(&cert, ck.cert.pem()).unwrap();
+    std::fs::write(&key, ck.signing_key.serialize_pem()).unwrap();
+    let s = server(|c| {
+        c.http.tls_cert = Some(cert.clone());
+        c.http.tls_key = Some(key.clone());
+    });
+    let body = s.rt.block_on(async {
+        use tokio_rustls::rustls;
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(ck.cert.der().clone()).unwrap();
+        let cfg = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let tcp = tokio::net::TcpStream::connect(s.addr).await.unwrap();
+        let name = rustls_pki_types::ServerName::try_from("localhost").unwrap();
+        let mut t = tokio_rustls::TlsConnector::from(Arc::new(cfg))
+            .connect(name, tcp)
+            .await
+            .unwrap();
+        t.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut out = String::new();
+        let _ = t.read_to_string(&mut out).await;
+        out
+    });
+    assert!(
+        body.starts_with("HTTP/1.1 200") && body.contains("\"ok\""),
+        "{body}"
+    );
+    // Plain HTTP on the TLS port fails.
+    let mut c = TcpStream::connect(s.addr).unwrap();
+    c.write_all(b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let mut b = Vec::new();
+    let _ = c.read_to_end(&mut b);
+    assert!(!String::from_utf8_lossy(&b).contains("200 OK"));
+    // Mismatched files are a startup error.
+    let mut cfg = Config::default();
+    cfg.http.tls_cert = Some(cert);
+    cfg.http.tls_key = Some(dir.path().join("missing.pem"));
+    assert!(loop_server::http::tls_check(&cfg.http).is_err());
+}
+
+/// docs/openapi.json is what the code generates (`UPDATE_OPENAPI=1` rewrites it),
+/// and the server serves the same document.
+#[test]
+fn openapi_is_current() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/openapi.json");
+    let spec = http::openapi().to_pretty_json().unwrap() + "\n";
+    if std::env::var_os("UPDATE_OPENAPI").is_some() {
+        std::fs::write(path, &spec).unwrap();
+    }
+    let file = std::fs::read_to_string(path).unwrap_or_default();
+    assert!(
+        file == spec,
+        "docs/openapi.json is stale: run UPDATE_OPENAPI=1 cargo test -p loop-server --test http openapi"
+    );
+    let doc: J = serde_json::from_str(&spec).unwrap();
+    // Every $ref resolves.
+    let text = spec.as_str();
+    for r in text.split("\"$ref\": \"#/components/schemas/").skip(1) {
+        let name = &r[..r.find('"').unwrap()];
+        assert!(
+            doc["components"]["schemas"][name].is_object(),
+            "dangling $ref {name}"
+        );
+    }
+    assert!(doc["paths"]["/v1/keys/{key}"]["put"]["requestBody"].is_object());
+    let s = server(|_| {});
+    let served = s.get("/v1/openapi.json").json();
+    assert_eq!(served["paths"], doc["paths"]);
 }

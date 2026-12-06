@@ -113,6 +113,13 @@ Durations and sizes are plain integers, with the unit in the key name (`_ms`, `_
 | `sse_retry_ms` | `3000` | The `retry:` sent to SSE clients. |
 | `idempotency_ttl_secs` | `86400` | How long a response to a request with an `Idempotency-Key` is kept for replays. |
 | `metrics_public` | `true` | Serve `/metrics` without a token. With `false` it needs the `admin` scope. |
+| `allowed_origins` | `[]` | Browser origins allowed by CORS and by the WebSocket `Origin` check, e.g. `["https://app.example.com"]`; `"*"` allows any. Requests without `Origin` (non-browser clients) are not affected. |
+| `compression` | `true` | gzip responses for clients that accept it. Event streams are never compressed. |
+| `tls_cert` | unset | PEM certificate chain: serve HTTPS. Needs `tls_key`. Both files are read again on SIGHUP. |
+| `tls_key` | unset | PEM private key. |
+| `ws_ping_secs` | `30` | WebSocket ping interval. |
+| `ws_max_message_bytes` | `65536` | Largest message a WebSocket client may send. |
+| `ticket_ttl_secs` | `30` | Lifetime of a single-use `POST /v1/tickets` ticket. |
 
 ## [auth]
 
