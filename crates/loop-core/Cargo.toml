@@ -33,6 +33,8 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tempfile.workspace = true
 criterion.workspace = true
 proptest.workspace = true
+# Differential test of the cron parser (tests/cron.rs).
+croner = { version = "5", default-features = false, features = ["std", "jiff"] }
 
 [[bench]]
 name = "engine"

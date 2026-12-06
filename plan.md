@@ -542,6 +542,16 @@ Rules around the write path:
 - **differential test against `croner` (dev-dependency)**, with intended differences listed
 - fuzz target `cron`
 
+**Built in P6 (rev 3), and how it differs from the text above:**
+- Files: `schedule/mod.rs` (`Schedule`, `next_after`, `Limits`, `upcoming`, `catch_up`) and `schedule/cron.rs` (parser, matcher, `next_civil`). All pure functions over `Nanos` and jiff.
+- `Weekdays` takes a weekday bitmask and a `civil::Time`, and runs as a fixed-time cron job internally.
+- The DST rule works one UTC-offset segment at a time: search wall-clock times under the current offset; if the match lies past the next transition, either fire at the transition (fixed-time job, time skipped by a forward jump) or continue from it. For fixed-time jobs, the second copy of a repeated hour is skipped.
+- "Fixed-time" = minute and hour made only of numbers or lists of numbers; the second field is ignored. croner's default counts only single values, so lists differ in a gap (documented in docs/cron.md).
+- `L` alone in day-of-week is an error (write `6`/`SAT`); ranges can't wrap.
+- `catch_up(…, policy)`: `All` fires at most `CATCH_UP_MAX` (1,000), keeping the newest; `count` counts fires, not skipped occurrences.
+- **Moved to P7**: storing a schedule on a key (op, codec, snapshot fields), and "single moves the entry forward / history appends the template value". Both happen when an entry fires, and the fire op is P7's.
+- Tests: tables (parse errors with positions, `*/7` seconds, year rollover, Feb 29, `L/LW/15W/1W/31W/5L/MON#2`, the OR quirk and the `*`-prefix AND rule, `?`), DST in New York, Berlin and Sydney (fixed vs wildcard, collapse, starting inside the second copy), Calendar month clamping and DST, Every, Weekdays, catch-up; proptests: strictly increasing, every occurrence matches, nothing skipped in UTC (checked second by second); a never-panics proptest stands in for the `cron` fuzz target (cargo-fuzz in P16); **differential against croner 5** (jiff feature) in UTC and around DST changes. A planted bug in each of `W` handling and the gap rule was caught.
+
 ### P7: Scheduler and events (`scheduler/`, `events/`)
 **Scheduler thread** (Linux):
 - `epoll_wait` on two fds:

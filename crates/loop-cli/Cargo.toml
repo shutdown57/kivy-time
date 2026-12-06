@@ -12,6 +12,7 @@ clap.workspace = true
 jiff.workspace = true
 loop-core.workspace = true
 loop-server.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

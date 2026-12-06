@@ -181,3 +181,29 @@ fn admin_reshard() {
     assert!(out.contains("300 keys moved from 2 to 3 shards"), "{out}");
     assert!(ok(&["admin", "verify", "--data-dir", dir]).contains("shard 2:"));
 }
+
+#[test]
+fn cron_explain() {
+    let out = ok(&[
+        "cron",
+        "explain",
+        "30 2 * * *",
+        "--tz",
+        "America/New_York",
+        "--after",
+        "2026-03-07T00:00:00-05:00",
+        "--next",
+        "3",
+    ]);
+    assert!(out.contains("minute        30"), "{out}");
+    assert!(out.contains("DST           fixed time"), "{out}");
+    assert!(out.contains("2026-03-08T03:00:00-04:00"), "{out}");
+    assert!(out.contains("2026-03-09T02:30:00-04:00"), "{out}");
+    let o = run(&["cron", "explain", "0 25 * * *"], &[]);
+    assert_eq!(o.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("hour must be 0-23") && err.contains("    ^"),
+        "{err}"
+    );
+}

@@ -27,10 +27,32 @@ enum Cmd {
         #[command(subcommand)]
         cmd: TimeCmd,
     },
+    /// Explain cron expressions (no server needed).
+    Cron {
+        #[command(subcommand)]
+        cmd: CronCmd,
+    },
     /// Offline maintenance of a data directory (the server must be stopped).
     Admin {
         #[command(subcommand)]
         cmd: AdminCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum CronCmd {
+    /// Show what an expression means and when it fires next.
+    Explain {
+        expr: String,
+        /// Zone the expression runs in. Default: the system zone.
+        #[arg(long)]
+        tz: Option<String>,
+        /// How many upcoming times to list.
+        #[arg(long, default_value_t = 10)]
+        next: usize,
+        /// List times after this one (any `loop time convert` input). Default: now.
+        #[arg(long)]
+        after: Option<String>,
     },
 }
 
@@ -117,7 +139,7 @@ enum TimeCmd {
 
 /// Exit codes follow the error table in plan.md: 2 = invalid input.
 fn exit_code(e: &anyhow::Error) -> u8 {
-    if e.is::<ConfigError>() || e.is::<time::TimeError>() {
+    if e.is::<ConfigError>() || e.is::<time::TimeError>() || e.is::<CronInputError>() {
         2
     } else {
         1
@@ -140,6 +162,15 @@ fn run(cli: Cli, env: &Env) -> anyhow::Result<()> {
     match cli.cmd {
         Cmd::Config { cmd } => config(cmd, env),
         Cmd::Time { cmd } => time_cmd(cmd),
+        Cmd::Cron {
+            cmd:
+                CronCmd::Explain {
+                    expr,
+                    tz,
+                    next,
+                    after,
+                },
+        } => cron_explain(&expr, tz.as_deref(), next, after.as_deref()),
         Cmd::Admin {
             cmd: AdminCmd::Verify { data_dir, src },
         } => {
@@ -229,6 +260,64 @@ fn config(cmd: ConfigCmd, env: &Env) -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+fn cron_explain(expr: &str, tz: Option<&str>, n: usize, after: Option<&str>) -> anyhow::Result<()> {
+    use loop_core::schedule::{Cron, DayRule, Schedule};
+    let c = Cron::parse(expr)
+        .map_err(|e| CronInputError(format!("{e}\n  {expr}\n  {}^", " ".repeat(e.pos))))?;
+    let tz = zone(tz)?;
+    let now = Nanos::now();
+    let start = match after {
+        Some(a) => time::parse(
+            a,
+            &ParseOpts {
+                now,
+                tz: tz.clone(),
+                unit: None,
+                input_format: None,
+            },
+        )?
+        .start(),
+        None => now,
+    };
+    println!("expression    {}", c.source());
+    for (name, v) in c.describe() {
+        println!("{name:<13} {v}");
+    }
+    let days = match c.day_rule() {
+        DayRule::Or => "day-of-month OR day-of-week (both restricted)",
+        DayRule::And => "day-of-month AND day-of-week (one starts with *)",
+        DayRule::WeekdayOnly => "day-of-week only (day-of-month is ?)",
+        DayRule::MonthDayOnly => "day-of-month only (day-of-week is ?)",
+    };
+    println!("days          {days}");
+    let dst = if c.is_fixed() {
+        "fixed time: a skipped time fires at the jump; a repeated time fires once"
+    } else {
+        "interval: follows real time (both copies of a repeated hour fire)"
+    };
+    println!("DST           {dst}");
+    println!(
+        "next {n} in {}:",
+        tz.iana_name().unwrap_or("the system zone")
+    );
+    let s = Schedule::Cron(Box::new(c), tz.clone());
+    let mut cur = start;
+    for _ in 0..n {
+        let Some(t) = s.next_after(start, cur) else {
+            println!("  (no more occurrences within 400 years)");
+            break;
+        };
+        println!("  {}", time::format(t, &Format::Rfc3339(None), &tz, now)?);
+        cur = t;
+    }
+    Ok(())
+}
+
+/// A bad cron expression (exit code 2).
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct CronInputError(String);
 
 fn zone(tz: Option<&str>) -> anyhow::Result<TimeZone> {
     Ok(match tz {

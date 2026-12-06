@@ -8,6 +8,7 @@ mod fsutil;
 pub mod manifest;
 pub mod reshard;
 pub mod router;
+pub mod schedule;
 pub mod shard;
 mod snapshot;
 pub mod store;

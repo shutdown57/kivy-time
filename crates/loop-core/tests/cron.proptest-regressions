@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc c7927b71c25959b6d364bf204e420fcd9963096f70ee95b18cc24a24baac3897 # shrinks to e = "0 0 0 15W * *", start = 1707955200, zone = "UTC"
+cc da44efd2680b42ed7115f4293b4f85ca0b2d3bfd0dd10149759be68bd3ba3307 # shrinks to e = "0 0 2 * * *", (zone, start) = ("Europe/Berlin", 1774573200)
