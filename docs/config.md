@@ -83,6 +83,19 @@ Durations and sizes are plain integers, with the unit in the key name (`_ms`, `_
 | `replay_max_events` | `1000000` | At most this many retained events per shard (same exception). |
 | `subscriber_queue` | `1024` | Queue length of each plain-watch subscriber. |
 
+## [unix]
+
+| Key | Default | Meaning |
+|---|---|---|
+| `path` | unset | Socket path. Unset: `$RUNTIME_DIRECTORY/loop.sock` (systemd), else `$XDG_RUNTIME_DIR/loop/loop.sock`, else `<data_dir>/loop.sock`. |
+| `mode` | `0o600` | Socket file mode; `0o660` with `gid` to share it with a group. |
+| `gid` | unset | Group id of the socket file. |
+| `peer_uids` | `[]` | Peer uids allowed (checked with `SO_PEERCRED`). Empty: the server's own uid and root. |
+| `peer_gid` | unset | Peers with this primary group are allowed too. |
+| `max_connections` | `1024` | More connections get `OVERLOADED` and are closed. |
+| `idle_timeout_secs` | `0` | Close connections that send nothing for this long. `0` = never. |
+| `max_frame_bytes` | `16777216` | Larger frames are rejected before anything is allocated. |
+
 ## [log]
 
 | Key | Default | Meaning |

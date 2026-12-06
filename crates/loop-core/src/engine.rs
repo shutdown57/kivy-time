@@ -832,6 +832,7 @@ fn write(
             catch_up,
             at,
         } => Ok(fire(s, lim, items, catch_up, at, rev)),
+        Op::Defer { key, to } => defer(s, &key, to, now, rev),
         Op::SubCreate { name, cfg } => {
             sub_op(s, rev, |log, subs| subs::create(log, subs, name, cfg))
         }
@@ -1247,6 +1248,60 @@ fn fire(
         },
         touched,
     )
+}
+
+fn defer(
+    s: &mut Snapshot,
+    key: &str,
+    to: Nanos,
+    now: Nanos,
+    rev: u64,
+) -> Result<(OpResult, bool), Error> {
+    let ke = s
+        .get(key)
+        .ok_or_else(|| Error::NotFound(format!("key {key:?}")))?;
+    let target = match &ke.sched {
+        Some(r) => Some(r.next),
+        None => ke
+            .iter()
+            .rev()
+            .find(|e| e.state == EntryState::Pending)
+            .map(|e| (e.time, e.seq)),
+    }
+    .filter(|&(t, q)| {
+        ke.entry(t, q)
+            .is_some_and(|e| e.state == EntryState::Pending)
+    })
+    .ok_or_else(|| Error::NotFound(format!("key {key:?} has no pending entry")))?;
+    let seq = ke.next_seq;
+    let next_seq = seq
+        .checked_add(1)
+        .ok_or_else(|| Error::Conflict(format!("key {key:?}: too many writes (seq overflow)")))?;
+    let ke = Arc::make_mut(s.keys.get_mut(key).expect("checked"));
+    let id = ke.id;
+    let old = ke.entry(target.0, target.1).expect("checked").clone();
+    s.idx.remove(id, &old);
+    let e = Entry {
+        time: to,
+        seq,
+        ..old
+    };
+    s.idx.add(id, &e);
+    match &mut ke.entries {
+        Entries::Single(x) => *x = e,
+        Entries::History(m) => {
+            m.remove(&target);
+            m.insert((to, seq), e);
+        }
+    }
+    if let Some(r) = &mut ke.sched {
+        Arc::make_mut(r).next = (to, seq);
+    }
+    ke.next_seq = next_seq;
+    ke.mod_rev = rev;
+    ke.version += 1;
+    ke.updated = now;
+    Ok((OpResult::Put { rev, time: to, seq }, true))
 }
 
 /// Runs a subscription op; changed when it reports a count above 0.

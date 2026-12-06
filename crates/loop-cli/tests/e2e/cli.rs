@@ -1,0 +1,276 @@
+//! End to end: the `loop` binary against a real `loop serve`.
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const BIN: &str = env!("CARGO_BIN_EXE_loop");
+
+struct Server {
+    child: Child,
+    dir: tempfile::TempDir,
+}
+
+impl Server {
+    fn start(extra: &[&str]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let mut args = vec![
+            "serve".to_owned(),
+            "--set".into(),
+            format!("server.data_dir=\"{}\"", d.join("data").display()),
+            "--set".into(),
+            format!("unix.path=\"{}\"", d.join("s.sock").display()),
+            "--set".into(),
+            "storage.shards=2".into(),
+        ];
+        for e in extra {
+            args.extend(["--set".to_owned(), (*e).to_owned()]);
+        }
+        let child = Command::new(BIN)
+            .args(&args)
+            .env("HOME", d)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let s = Self { child, dir };
+        let t = Instant::now();
+        while !s.sock().exists() {
+            assert!(
+                t.elapsed() < Duration::from_secs(10),
+                "server did not start"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        s
+    }
+
+    fn sock(&self) -> PathBuf {
+        self.dir.path().join("s.sock")
+    }
+
+    /// (exit code, stdout, stderr)
+    fn run(&self, args: &[&str]) -> (i32, String, String) {
+        run_with(self.dir.path(), &self.sock(), args)
+    }
+
+    fn ok(&self, args: &[&str]) -> String {
+        let (c, out, err) = self.run(args);
+        assert_eq!(c, 0, "{args:?}: {err}");
+        out
+    }
+
+    fn json(&self, args: &[&str]) -> serde_json::Value {
+        let mut a = args.to_vec();
+        a.extend(["-o", "json"]);
+        serde_json::from_str(&self.ok(&a)).unwrap()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = Command::new("kill")
+            .arg(self.child.id().to_string())
+            .status();
+        let _ = self.child.wait();
+    }
+}
+
+fn run_with(home: &Path, sock: &Path, args: &[&str]) -> (i32, String, String) {
+    let o = Command::new(BIN)
+        .args(args)
+        .env("HOME", home)
+        .env("LOOP_SOCKET", sock)
+        .env("TZ", "UTC")
+        .output()
+        .unwrap();
+    (
+        o.status.code().unwrap_or(-1),
+        String::from_utf8(o.stdout).unwrap(),
+        String::from_utf8(o.stderr).unwrap(),
+    )
+}
+
+#[test]
+fn every_command_and_exit_code() {
+    let s = Server::start(&[]);
+    assert!(s.ok(&["health"]).starts_with("ok"));
+
+    // set / get with an exact nanosecond time.
+    s.ok(&[
+        "set",
+        "a",
+        "2026-12-10T15:00:00.000000123Z",
+        "--value-json",
+        r#"{"x":1}"#,
+    ]);
+    let g = s.json(&["get", "a", "--time-format", "ns"]);
+    assert_eq!(g["latest"]["time"], 1_796_914_800_000_000_123_i64);
+    assert_eq!(g["latest"]["value"]["x"], 1);
+    let rev = g["mod_rev"].as_u64().unwrap();
+
+    // Value types.
+    s.ok(&["set", "i", "+1h", "--int", "-5"]);
+    assert_eq!(s.json(&["get", "i"])["latest"]["value"], -5);
+    s.ok(&["set", "f", "+1h", "--float", "1.5"]);
+    s.ok(&["set", "b", "+1h", "--bool", "true"]);
+    s.ok(&["set", "y", "+1h", "--bytes", "hi"]);
+    assert_eq!(s.json(&["get", "y"])["latest"]["value"], "6869");
+
+    // cas: right rev, wrong rev (exit 4).
+    s.ok(&[
+        "cas",
+        "a",
+        "2026-12-10T15:00:00Z",
+        "--rev",
+        &rev.to_string(),
+        "--value",
+        "v2",
+    ]);
+    assert_eq!(
+        s.run(&[
+            "cas",
+            "a",
+            "now",
+            "--rev",
+            &rev.to_string(),
+            "--value",
+            "v3"
+        ])
+        .0,
+        4
+    );
+
+    // exists / del / not found (exit 3).
+    assert_eq!(s.run(&["exists", "a"]).0, 0);
+    assert_eq!(s.run(&["exists", "nope"]).0, 3);
+    assert_eq!(s.run(&["get", "nope"]).0, 3);
+    s.ok(&["set", "gone", "+1h"]);
+    s.ok(&["del", "gone"]);
+    assert_eq!(s.run(&["del", "gone"]).0, 3);
+
+    // history / append.
+    s.ok(&["append", "h", "2026-01-01T00:00:00Z", "--int", "1"]);
+    s.ok(&["append", "h", "2026-01-02T00:00:00Z", "--int", "2"]);
+    let h = s.json(&["history", "h"]);
+    assert_eq!(h.as_array().unwrap().len(), 2);
+    let h = s.json(&["history", "h", "--reverse", "--limit", "1"]);
+    assert_eq!(h[0]["value"], 2);
+
+    // at / range / next / keys.
+    assert_eq!(s.json(&["at", "2026-12-10"]).as_array().unwrap().len(), 1);
+    assert_eq!(
+        s.json(&["range", "2026-01-01", "2026-01-02"])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let next = s.json(&["next", "-n", "2"]);
+    assert_eq!(next.as_array().unwrap().len(), 2);
+    let keys = s.ok(&["keys"]);
+    assert!(keys.lines().any(|k| k == "a") && keys.lines().any(|k| k == "h"));
+
+    // defer moves the pending entry.
+    s.ok(&["defer", "i", "2030-01-01T00:00:00Z"]);
+    assert_eq!(
+        s.json(&["get", "i", "--time-format", "s"])["latest"]["time"],
+        1_893_456_000
+    );
+    assert_eq!(s.run(&["defer", "h", "+1h"]).0, 3, "no pending entry");
+
+    // Subscription, then a repeating key; watch gets its events.
+    s.ok(&["subs", "create", "jobs", "--prefix", "tick"]);
+    assert!(s.ok(&["subs", "list"]).contains("jobs"));
+    s.ok(&[
+        "set",
+        "tick",
+        "+300ms",
+        "--every",
+        "200ms",
+        "--history",
+        "--max-entries",
+        "10",
+        "--count",
+        "3",
+    ]);
+    let w = s.ok(&["watch", "tick", "--count", "2", "-o", "jsonl"]);
+    let evs: Vec<serde_json::Value> = w
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(evs.len(), 2);
+    assert!(evs[0]["late_by_ns"].is_i64() && evs[1]["cursor"].is_string());
+    std::thread::sleep(Duration::from_millis(300));
+    let f = s.json(&["subs", "fetch", "jobs", "--max", "1"]);
+    let id = f[0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(s.json(&["subs", "info", "jobs"])["inflight"], 1);
+    s.ok(&["nack", "jobs", &id, "--delay", "0s"]);
+    let again = s.json(&["subs", "fetch", "jobs", "--max", "1"]);
+    assert_eq!(again[0]["delivery_count"], 2);
+    s.ok(&["ack", "jobs", again[0]["id"].as_str().unwrap()]);
+    assert_eq!(
+        s.json(&["subs", "claim", "jobs", "--min-idle", "0s"])
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        s.json(&["subs", "dlq", "jobs"]).as_array().unwrap().len(),
+        0
+    );
+    s.ok(&["subs", "dlq", "jobs", "--purge", &id]);
+    s.ok(&["subs", "delete", "jobs"]);
+    assert_eq!(s.run(&["subs", "info", "jobs"]).0, 3);
+
+    // Usage errors: exit 2.
+    assert_eq!(s.run(&["set", "x", "not a time"]).0, 2);
+    assert_eq!(s.run(&["set", "x", "+1h", "--every", "zz"]).0, 2);
+    assert_eq!(s.run(&["ack", "s", "bad-id"]).0, 2);
+    assert_eq!(s.run(&["set", "x", "+1h", "--count", "2"]).0, 2);
+    assert_eq!(s.run(&["set", "x", "+1h", "--value-json", "{"]).0, 2);
+    assert_eq!(
+        s.run(&["set", "x", "+1h", "--int", "1", "--value", "a"]).0,
+        2,
+        "one value flag"
+    );
+    // Unprocessable (exit 2): over the key size limit.
+    assert_eq!(s.run(&["set", &"k".repeat(5000), "+1h"]).0, 2);
+
+    // Offline commands need no server.
+    let (c, out, _) = run_with(
+        s.dir.path(),
+        Path::new("/nonexistent"),
+        &[
+            "time",
+            "convert",
+            "2026-12-10T15:00:00Z",
+            "--time-format",
+            "s",
+        ],
+    );
+    assert_eq!((c, out.trim()), (0, "1796914800"));
+    assert_eq!(
+        run_with(
+            s.dir.path(),
+            Path::new("/nonexistent"),
+            &["cron", "explain", "0 9 * * mon"]
+        )
+        .0,
+        0
+    );
+    // No server: UNAVAILABLE (exit 6).
+    assert_eq!(
+        run_with(s.dir.path(), Path::new("/nonexistent/s.sock"), &["health"]).0,
+        6
+    );
+}
+
+#[test]
+fn refused_peer_exits_5() {
+    let s = Server::start(&["unix.peer_uids=[4000000000]"]);
+    let (c, _, err) = s.run(&["health"]);
+    assert_eq!(c, 5, "{err}");
+}

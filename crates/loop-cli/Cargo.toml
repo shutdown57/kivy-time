@@ -10,9 +10,13 @@ publish.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 jiff.workspace = true
+loop-client.workspace = true
 loop-core.workspace = true
+loop-proto.workspace = true
 loop-server.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "time"] }
 
 [dev-dependencies]
 tempfile.workspace = true
@@ -23,3 +27,7 @@ workspace = true
 [[bin]]
 name = "loop"
 path = "src/main.rs"
+
+[[test]]
+name = "e2e_cli"
+path = "tests/e2e/cli.rs"

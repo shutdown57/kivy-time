@@ -67,6 +67,7 @@ impl Model {
             // Covered by tests/repeat.rs; not generated here.
             Op::Txn { .. }
             | Op::Repeat { .. }
+            | Op::Defer { .. }
             | Op::Fire { .. }
             | Op::SubCreate { .. }
             | Op::SubDelete { .. }

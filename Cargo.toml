@@ -15,6 +15,8 @@ thiserror = "2"
 proptest = "1.12"
 loop-core = { path = "crates/loop-core" }
 loop-server = { path = "crates/loop-server" }
+loop-proto = { path = "crates/loop-proto" }
+loop-client = { path = "crates/loop-client" }
 anyhow = "1"
 clap = { version = "4.6", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }
@@ -24,7 +26,7 @@ arc-swap = "1.9"
 foldhash = "0.2"
 crc32c = "0.6"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
-rustix = { version = "1.1", features = ["event", "fs", "rand", "thread", "time"] }
+rustix = { version = "1.1", features = ["event", "fs", "net", "process", "rand", "thread", "time"] }
 fail = "0.5"
 tokio = { version = "1", default-features = false }
 criterion = "0.8"

@@ -29,8 +29,44 @@ pub struct Config {
     pub time: Time,
     pub scheduler: Scheduler,
     pub events: Events,
+    pub unix: Unix,
     pub log: Log,
     pub metrics: Metrics,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Unix {
+    /// Unset: `$RUNTIME_DIRECTORY/loop.sock` (systemd), else
+    /// `$XDG_RUNTIME_DIR/loop/loop.sock`, else `<data_dir>/loop.sock`.
+    pub path: Option<PathBuf>,
+    /// Socket file mode (TOML accepts `0o660`).
+    pub mode: u32,
+    /// Group id for the socket file (with `mode = 0o660`).
+    pub gid: Option<u32>,
+    /// Peers allowed by uid; empty: the server's own uid and root.
+    pub peer_uids: Vec<u32>,
+    /// Peers in this group are allowed too.
+    pub peer_gid: Option<u32>,
+    pub max_connections: u32,
+    /// Close connections idle this long (no frames); 0 = never.
+    pub idle_timeout_secs: u64,
+    pub max_frame_bytes: u32,
+}
+
+impl Default for Unix {
+    fn default() -> Self {
+        Self {
+            path: None,
+            mode: 0o600,
+            gid: None,
+            peer_uids: Vec::new(),
+            peer_gid: None,
+            max_connections: 1024,
+            idle_timeout_secs: 0,
+            max_frame_bytes: 16 << 20,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -307,6 +343,7 @@ const SECTIONS: &[&str] = &[
     "time",
     "scheduler",
     "events",
+    "unix",
     "log",
     "metrics",
 ];

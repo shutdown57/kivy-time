@@ -9,10 +9,13 @@ publish.workspace = true
 [dependencies]
 jiff.workspace = true
 loop-core.workspace = true
+loop-proto.workspace = true
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
 serde.workspace = true
+rustix.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 toml.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true

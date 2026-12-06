@@ -1,0 +1,306 @@
+//! Client against an in-process server on a temporary socket.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use loop_client::{Client, Code, Durability, Response};
+use loop_core::time::{Nanos, TimeRange};
+use loop_core::{Db, Filter, Op, OpResult, RecoveryMode, SubConfig, Value};
+use loop_proto::{Frame, Hello, Request, VERSION, check_len};
+use loop_server::config::Config;
+use loop_server::unix;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
+use tokio::sync::watch;
+
+const MS: i64 = 1_000_000;
+
+struct Server {
+    _dir: tempfile::TempDir,
+    path: PathBuf,
+    stop: watch::Sender<bool>,
+    task: tokio::task::JoinHandle<()>,
+    db: Arc<Db>,
+}
+
+async fn server(tweak: impl FnOnce(&mut Config)) -> Server {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = Config::default();
+    cfg.server.data_dir = Some(dir.path().join("data"));
+    cfg.unix.path = Some(dir.path().join("loop.sock"));
+    cfg.storage.shards = 2;
+    tweak(&mut cfg);
+    let c = cfg.clone();
+    let db = Arc::new(
+        tokio::task::spawn_blocking(move || {
+            loop_server::db::open(&c, RecoveryMode::default())
+                .unwrap()
+                .0
+        })
+        .await
+        .unwrap(),
+    );
+    let path = cfg.unix.path.clone().unwrap();
+    let l = unix::bind(&path, &cfg.unix).unwrap();
+    let (stop, rx) = watch::channel(false);
+    let task = tokio::spawn(unix::run(l, Arc::new(unix::Ctx::new(db.clone(), &cfg)), rx));
+    Server {
+        _dir: dir,
+        path,
+        stop,
+        task,
+        db,
+    }
+}
+
+fn set(key: &str, t: i64, fire: bool) -> Op {
+    Op::Set {
+        key: Arc::from(key),
+        time: Nanos(t),
+        value: Value::Int(1),
+        fire,
+        mode: None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn requests_and_errors() {
+    let s = server(|_| {}).await;
+    let c = Client::connect(&s.path, None).await.unwrap();
+    assert_eq!(c.health().await.unwrap(), env!("CARGO_PKG_VERSION"));
+    assert_eq!(c.welcome().ver, VERSION);
+    let r = c
+        .write_one(set("a", 10, false), Durability::Default)
+        .await
+        .unwrap();
+    let OpResult::Put { rev, .. } = r else {
+        panic!("{r:?}")
+    };
+    c.write_one(set("b", 20, false), Durability::Sync)
+        .await
+        .unwrap();
+    assert_eq!(c.get("a").await.unwrap().unwrap().latest().time, Nanos(10));
+    assert!(c.get("zz").await.unwrap().is_none());
+    let (items, next) = c
+        .range(
+            TimeRange {
+                start: Nanos(0),
+                end: Nanos(100),
+            },
+            None,
+            1,
+        )
+        .await
+        .unwrap();
+    assert_eq!((items.len(), next.is_some()), (1, true));
+    let (keys, _) = c.keys("", None, 10).await.unwrap();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(c.stats().await.unwrap().keys, 2);
+    let (h, _) = c.history("a", None, None, 10, false).await.unwrap();
+    assert_eq!(h.len(), 1);
+
+    // Error codes.
+    assert_eq!(
+        c.history("zz", None, None, 10, false)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::NotFound
+    );
+    let cas = Op::cas(Arc::from("a"), rev + 100, set("a", 1, false));
+    assert_eq!(
+        c.write_one(cas, Durability::Default)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::Conflict
+    );
+    let cross = Op::Txn {
+        conds: vec![],
+        ops: (0..20).map(|i| set(&format!("x{i}"), 1, false)).collect(),
+    };
+    assert_eq!(
+        c.write_one(cross, Durability::Default)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::Unprocessable
+    );
+    assert_eq!(c.sub_info("nope").await.unwrap_err().code(), Code::NotFound);
+
+    // Subscriptions through the socket.
+    c.sub_create("s", SubConfig::default()).await.unwrap();
+    assert_eq!(c.subs().await.unwrap().len(), 1);
+    c.write_one(set("e", Nanos::now().0 + 2 * MS, true), Durability::Default)
+        .await
+        .unwrap();
+    let mut got = vec![];
+    for _ in 0..500 {
+        got = c.fetch("s", "w", 10).await.unwrap();
+        if !got.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    assert_eq!(got.len(), 1);
+    assert!(c.ack("s", got[0].id).await.unwrap());
+    assert!(!c.ack("s", got[0].id).await.unwrap());
+    c.sub_delete("s").await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pipelining_and_watch() {
+    let s = server(|_| {}).await;
+    let c = Client::connect(&s.path, None).await.unwrap();
+    // 2000 requests in flight at once on one connection.
+    let calls: Vec<_> = (0..2000)
+        .map(|i| {
+            let c = c.clone();
+            tokio::spawn(async move {
+                c.write_one(set(&format!("p{i}"), 5, false), Durability::Async)
+                    .await
+            })
+        })
+        .collect();
+    for h in calls {
+        h.await.unwrap().unwrap();
+    }
+    assert_eq!(c.stats().await.unwrap().keys, 2000);
+
+    let mut w = c.watch(Filter::Prefix("w/".into()), None, 4).unwrap();
+    let t = Nanos::now().0 + 5 * MS;
+    let ops = (0..10).map(|i| set(&format!("w/{i}"), t, true)).collect();
+    c.write(ops, Durability::Default).await.unwrap();
+    let mut n = 0;
+    while n < 10 {
+        match tokio::time::timeout(Duration::from_secs(5), w.next())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            Some(Response::Event(_)) => n += 1,
+            other => panic!("{other:?}"),
+        }
+    }
+    w.cancel();
+    assert!(w.next().await.unwrap().is_none(), "End after cancel");
+}
+
+async fn raw(path: &std::path::Path) -> UnixStream {
+    let mut s = UnixStream::connect(path).await.unwrap();
+    s.write_all(
+        &Request::Hello(Hello {
+            min_ver: 1,
+            max_ver: 1,
+            features: 0,
+            token: None,
+        })
+        .encode(0),
+    )
+    .await
+    .unwrap();
+    let w = read(&mut s).await.unwrap();
+    assert!(matches!(w.1, Response::Welcome(_)));
+    s
+}
+
+async fn read(s: &mut UnixStream) -> Option<(u32, Response)> {
+    let mut len = [0u8; 4];
+    tokio::time::timeout(Duration::from_millis(300), s.read_exact(&mut len))
+        .await
+        .ok()?
+        .ok()?;
+    let n = check_len(u32::from_le_bytes(len), 1 << 24).unwrap();
+    let mut rest = vec![0; n];
+    s.read_exact(&mut rest).await.unwrap();
+    let f = Frame::parse(&rest).unwrap();
+    Some((f.req_id, Response::decode(&f).unwrap()))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn flow_control_and_protocol_errors() {
+    let s = server(|c| c.unix.max_connections = 2).await;
+    let mut r = raw(&s.path).await;
+    r.write_all(
+        &Request::Watch {
+            filter: Filter::Prefix("".into()),
+            from: None,
+            credit: 2,
+        }
+        .encode(7),
+    )
+    .await
+    .unwrap();
+    let t = Nanos::now().0 + 3 * MS;
+    let ops = (0..5).map(|i| set(&format!("f{i}"), t, true)).collect();
+    assert!(
+        s.db.submit(ops, loop_core::DurabilityMode::Async)
+            .await
+            .iter()
+            .all(Result::is_ok)
+    );
+    // Exactly the credit, then silence.
+    for _ in 0..2 {
+        assert!(matches!(read(&mut r).await, Some((7, Response::Event(_)))));
+    }
+    assert!(read(&mut r).await.is_none(), "no events beyond the credit");
+    r.write_all(&Request::Credit { n: 3 }.encode(7))
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        assert!(matches!(read(&mut r).await, Some((7, Response::Event(_)))));
+    }
+    // A req_id still in flight can't be reused.
+    r.write_all(&Request::Stats.encode(7)).await.unwrap();
+    let (id, resp) = read(&mut r).await.unwrap();
+    assert!(
+        id == 7 && matches!(resp, Response::Error(ref e) if e.code == Code::InvalidArgument),
+        "{resp:?}"
+    );
+    r.write_all(&Request::Cancel.encode(7)).await.unwrap();
+    assert_eq!(read(&mut r).await, Some((7, Response::End)));
+    r.write_all(&Request::Stats.encode(7)).await.unwrap();
+    assert!(
+        matches!(read(&mut r).await, Some((7, Response::Stats(_)))),
+        "free again after End"
+    );
+
+    // A frame over the limit is refused before reading it.
+    r.write_all(&(u32::MAX).to_le_bytes()).await.unwrap();
+    assert!(
+        matches!(read(&mut r).await, Some((0, Response::Error(ref e))) if e.code == Code::TooLarge)
+    );
+
+    // No Hello first.
+    let mut n = UnixStream::connect(&s.path).await.unwrap();
+    n.write_all(&Request::Stats.encode(1)).await.unwrap();
+    assert!(
+        matches!(read(&mut n).await, Some((0, Response::Error(ref e))) if e.code == Code::InvalidArgument)
+    );
+
+    // Connection limit (2): a third connection gets OVERLOADED.
+    let _a = raw(&s.path).await;
+    let _b = raw(&s.path).await;
+    let mut third = UnixStream::connect(&s.path).await.unwrap();
+    assert!(
+        matches!(read(&mut third).await, Some((0, Response::Error(ref e))) if e.code == Code::Overloaded)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn graceful_drain_ends_streams() {
+    let s = server(|_| {}).await;
+    let c = Client::connect(&s.path, None).await.unwrap();
+    let mut w = c.watch(Filter::Prefix("".into()), None, 8).unwrap();
+    c.health().await.unwrap(); // the watch is registered by now
+    s.stop.send(true).unwrap();
+    let end = tokio::time::timeout(Duration::from_secs(5), w.next())
+        .await
+        .unwrap();
+    assert!(matches!(end, Ok(None) | Err(_)), "{end:?}");
+    tokio::time::timeout(Duration::from_secs(5), s.task)
+        .await
+        .unwrap()
+        .unwrap();
+}

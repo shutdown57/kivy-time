@@ -275,3 +275,49 @@ fn schedule_survives_restart() {
     assert_eq!(state(&s), before);
     assert!(before.contains("fired: 1"), "{before}");
 }
+
+#[test]
+fn defer_moves_the_pending_entry() {
+    let mut e = MemoryEngine::new(Limits::default());
+    let t0 = NOW.0;
+    at(
+        &mut e,
+        repeat("r", "every 10s", Some(Mode::HISTORY), None),
+        t0,
+    );
+    let r = at(
+        &mut e,
+        Op::Defer {
+            key: k("r"),
+            to: Nanos(t0 + 15 * S),
+        },
+        t0,
+    );
+    assert!(matches!(r, OpResult::Put { seq: 1, .. }));
+    assert_eq!(pending(&e, "r"), [(t0 + 15 * S, 1)]);
+    // Firing the deferred entry continues the schedule on its grid.
+    assert_eq!(fire(&mut e, "r", t0 + 15 * S, None), [(t0 + 15 * S, 0)]);
+    assert_eq!(pending(&e, "r"), [(t0 + 20 * S, 2)]);
+    // Nothing pending: NOT_FOUND.
+    at(
+        &mut e,
+        Op::Set {
+            key: k("x"),
+            time: NOW,
+            value: Value::Int(1),
+            fire: false,
+            mode: None,
+        },
+        t0,
+    );
+    let mut out = Vec::new();
+    e.apply(
+        &mut vec![Op::Defer {
+            key: k("x"),
+            to: NOW,
+        }],
+        NOW,
+        &mut out,
+    );
+    assert_eq!(out[0].as_ref().unwrap_err().code(), "NOT_FOUND");
+}

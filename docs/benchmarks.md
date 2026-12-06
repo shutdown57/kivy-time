@@ -126,3 +126,21 @@ isolation (`cargo test --release -p loop-core --test scheduler -- --ignored --no
 
 100,000 entries due at the same nanosecond: one fire pass, 24 µs late; all
 100k events delivered 31 ms after the due time (4 shards).
+
+## P8: pipelining on one connection
+
+`cargo bench -p loop-client --bench pipeline`. Setup:
+
+- one Unix socket connection
+- 4096 requests in flight
+- `async` durability, 16 shards, release build
+
+| ops per request | ops/s | requests/s |
+|---|---|---|
+| 1 | 274k | 274k |
+| 64 | 2.20M | 34k |
+
+The 1M ops/s target is met only with batching (`Write` takes many ops).
+With one op per request the cost is per request: client task, server task and
+one `submit` each. The planned fix (P16) is for the server to merge
+consecutive `Write` frames from a connection into one `submit`.

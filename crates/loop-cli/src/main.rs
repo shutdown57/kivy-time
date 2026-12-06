@@ -1,5 +1,7 @@
 //! `loop`: the command-line client and server entry point.
 
+mod client;
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -13,10 +15,19 @@ use loop_server::config::{Config, ConfigError, Env, Sources};
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
+    #[command(flatten)]
+    global: client::Global,
 }
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Run the server (until SIGTERM / SIGINT; SIGHUP reloads the log filter).
+    Serve {
+        #[command(flatten)]
+        src: SourceArgs,
+    },
+    #[command(flatten)]
+    Data(Box<client::DataCmd>),
     /// Show and check the server configuration.
     Config {
         #[command(subcommand)]
@@ -139,7 +150,9 @@ enum TimeCmd {
 
 /// Exit codes follow the error table in plan.md: 2 = invalid input.
 fn exit_code(e: &anyhow::Error) -> u8 {
-    if e.is::<ConfigError>() || e.is::<time::TimeError>() || e.is::<CronInputError>() {
+    if let Some(c) = client::exit_code(e) {
+        c
+    } else if e.is::<ConfigError>() || e.is::<time::TimeError>() || e.is::<CronInputError>() {
         2
     } else {
         1
@@ -152,7 +165,9 @@ fn main() -> ExitCode {
     match run(cli, &env) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("error: {e:#}");
+            if !e.is::<client::Missing>() {
+                eprintln!("error: {e:#}");
+            }
             ExitCode::from(exit_code(&e))
         }
     }
@@ -160,6 +175,21 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli, env: &Env) -> anyhow::Result<()> {
     match cli.cmd {
+        Cmd::Serve { src } => {
+            let cfg = load(&src, env)?;
+            let (file, set, env2) = (src.config.clone(), src.set.clone(), env.clone());
+            let reload = move || {
+                Config::load(&Sources {
+                    config_file: file.as_deref(),
+                    env: &env2,
+                    overrides: &set,
+                    skip_system_files: false,
+                })
+                .map_err(|e| e.to_string())
+            };
+            Ok(loop_server::serve::serve(&cfg, env, reload)?)
+        }
+        Cmd::Data(cmd) => client::run(cli.global, *cmd, env),
         Cmd::Config { cmd } => config(cmd, env),
         Cmd::Time { cmd } => time_cmd(cmd),
         Cmd::Cron {

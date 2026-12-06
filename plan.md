@@ -684,6 +684,30 @@ loop set|append|get|history|del|cas|exists|at|range|next|keys|defer|watch|ack|na
 - flow-control and cancel tests
 - pipelining bench on one connection ≥ 1M ops/s (`async`)
 
+**Built in P8a (rev 3): protocol, Unix socket server, client, CLI.**
+- `loop-proto`: frames as specified. Payloads use the core WAL codec, made public; ops are encoded exactly as in the WAL. The protocol is documented in docs/protocol.md.
+- **Only `Watch` is streamed** (credit + `Cancel` + `End`). `range` / `history` / `keys` are paged requests with an `after` cursor, which is simpler and needs no flow control. Durable subscriptions are pulled with `Fetch`.
+- The handshake token is accepted but not checked: the Unix socket uses `SO_PEERCRED` (`[unix] peer_uids` / `peer_gid`; empty means the server's own uid and root). Tokens arrive with P9.
+- `[unix]` config: `path` (else `$RUNTIME_DIRECTORY`, `$XDG_RUNTIME_DIR/loop`, `<data_dir>`), `mode`, `gid`, `peer_uids`, `peer_gid`, `max_connections` (refused with OVERLOADED), `idle_timeout_secs`, `max_frame_bytes`. A stale socket file is replaced; a live one is an error.
+- `loop serve`:
+  - sd_notify `READY=1`, `STOPPING=1` and `WATCHDOG=1`, sent straight to `$NOTIFY_SOCKET` (no new dependency)
+  - SIGHUP reloads only the log filter
+  - shutdown drains connections, then flushes the shards
+- `loop-client`: async and pipelined (any number of calls in flight on a clone of `Client`). `Watch` grants credit automatically and sends `Cancel` on drop.
+- New `Op::Defer { key, to }` (WAL tag 13): moves the schedule's pending entry, else the latest pending one.
+- CLI: `serve`, `health`, `set` (with `--every` / `--schedule` / `--count` / `--until` / `--catch-up` / `--history` / `--max-entries` / `--max-age`), `append`, `get`, `history`, `del`, `cas --rev`, `exists`, `at`, `range`, `next`, `keys`, `defer`, `watch` (`--from` cursor, `--count`), `ack`, `nack`, `subs {create, delete, list, info, fetch, claim, dlq [--replay|--purge]}`.
+  - Flags: `-o text|json|jsonl`, `--time-format`, `--tz`, `--socket` / `$LOOP_SOCKET`, `--token-file` / `$LOOP_TOKEN`, `--timeout`.
+  - Exit codes follow the error table.
+  - `--http` is left for P9.
+- Instead of the `frame` / `handshake` fuzz targets (cargo-fuzz is not installed): a proptest that decoding arbitrary bytes never panics, plus round-trip tests for every message. Real fuzz targets → P16.
+- **Bench: 274k ops/s with one op per request, 2.2M ops/s with 64 ops per request**, on one connection. The 1M target holds only with batching; merging consecutive `Write` frames on the server → P16 (see benchmarks.md).
+- Tests:
+  - `loop-proto` unit tests
+  - `loop-client/tests/client.rs`: requests and error codes, 2000 calls pipelined at once, watch, exact credit accounting, req_id reuse, Cancel/End, oversized frame, missing Hello, connection limit, graceful drain
+  - `loop-cli/tests/e2e/cli.rs`: every data command and exit codes 0/2/3/4/5/6. Exit 7 (timeout) is untested.
+- Mutation check: a server that doesn't consume credit fails the flow-control test.
+- **P8b (next)**: `token create`, `completions`, `man`, CLI profiles (`cli.toml`), `admin {flush, compact, snapshot, backup, restore, export, import, stats, info}` (several of them depend on P13), dynamic key completion.
+
 ### P9: HTTP API (`http/`)
 **Server setup:**
 - axum 0.8.9 served through a **hyper-util builder**: HTTP/1 header read timeout, max header size, HTTP/2 max concurrent streams, keep-alive

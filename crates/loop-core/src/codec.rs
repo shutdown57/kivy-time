@@ -1,5 +1,6 @@
-//! Little-endian binary encoding for ops (WAL) and key entries (snapshots).
-//! Part of the on-disk format: change it only together with `FORMAT_VERSION`.
+//! Little-endian binary encoding for ops (WAL), snapshot records, and the
+//! wire protocol (`loop-proto` reuses it). Part of the on-disk format: change
+//! it only together with `FORMAT_VERSION`.
 
 use std::sync::Arc;
 
@@ -33,33 +34,34 @@ pub(crate) mod tag {
     pub const SUB_DELETE: u8 = 10;
     pub const SUB_ACK: u8 = 11;
     pub const SUB_DLQ: u8 = 12;
+    pub const DEFER: u8 = 13;
 }
 
 // ---------- encoding ----------
 
-pub(crate) fn put_u8(b: &mut Vec<u8>, v: u8) {
+pub fn put_u8(b: &mut Vec<u8>, v: u8) {
     b.push(v);
 }
-pub(crate) fn put_u16(b: &mut Vec<u8>, v: u16) {
+pub fn put_u16(b: &mut Vec<u8>, v: u16) {
     b.extend_from_slice(&v.to_le_bytes());
 }
-pub(crate) fn put_u32(b: &mut Vec<u8>, v: u32) {
+pub fn put_u32(b: &mut Vec<u8>, v: u32) {
     b.extend_from_slice(&v.to_le_bytes());
 }
-pub(crate) fn put_u64(b: &mut Vec<u8>, v: u64) {
+pub fn put_u64(b: &mut Vec<u8>, v: u64) {
     b.extend_from_slice(&v.to_le_bytes());
 }
-pub(crate) fn put_i64(b: &mut Vec<u8>, v: i64) {
+pub fn put_i64(b: &mut Vec<u8>, v: i64) {
     b.extend_from_slice(&v.to_le_bytes());
 }
 
 /// Lengths are u32; inputs are bounded by `Limits` long before 4 GiB.
-fn put_bytes(b: &mut Vec<u8>, v: &[u8]) {
+pub fn put_bytes(b: &mut Vec<u8>, v: &[u8]) {
     put_u32(b, u32::try_from(v.len()).expect("field under 4 GiB"));
     b.extend_from_slice(v);
 }
 
-fn put_opt_u64(b: &mut Vec<u8>, v: Option<u64>) {
+pub fn put_opt_u64(b: &mut Vec<u8>, v: Option<u64>) {
     match v {
         None => put_u8(b, 0),
         Some(x) => {
@@ -69,11 +71,11 @@ fn put_opt_u64(b: &mut Vec<u8>, v: Option<u64>) {
     }
 }
 
-fn put_opt_i64(b: &mut Vec<u8>, v: Option<i64>) {
+pub fn put_opt_i64(b: &mut Vec<u8>, v: Option<i64>) {
     put_opt_u64(b, v.map(i64::cast_unsigned));
 }
 
-pub(crate) fn put_value(b: &mut Vec<u8>, v: &Value) {
+pub fn put_value(b: &mut Vec<u8>, v: &Value) {
     match v {
         Value::None => put_u8(b, 0),
         Value::Str(s) => {
@@ -103,7 +105,7 @@ pub(crate) fn put_value(b: &mut Vec<u8>, v: &Value) {
     }
 }
 
-fn put_mode(b: &mut Vec<u8>, m: Mode) {
+pub fn put_mode(b: &mut Vec<u8>, m: Mode) {
     match m {
         Mode::Single => put_u8(b, 1),
         Mode::History {
@@ -118,7 +120,7 @@ fn put_mode(b: &mut Vec<u8>, m: Mode) {
 }
 
 /// The op's tag (stored in the frame header).
-pub(crate) fn op_tag(op: &Op) -> u8 {
+pub fn op_tag(op: &Op) -> u8 {
     match op {
         Op::Set { .. } => tag::SET,
         Op::Append { .. } => tag::APPEND,
@@ -132,11 +134,12 @@ pub(crate) fn op_tag(op: &Op) -> u8 {
         Op::SubDelete { .. } => tag::SUB_DELETE,
         Op::SubAck { .. } => tag::SUB_ACK,
         Op::SubDlq { .. } => tag::SUB_DLQ,
+        Op::Defer { .. } => tag::DEFER,
     }
 }
 
 /// Encodes the op body (without its tag).
-pub(crate) fn put_op_body(b: &mut Vec<u8>, op: &Op) {
+pub fn put_op_body(b: &mut Vec<u8>, op: &Op) {
     match op {
         Op::Set {
             key,
@@ -233,6 +236,10 @@ pub(crate) fn put_op_body(b: &mut Vec<u8>, op: &Op) {
             put_sub_config(b, cfg);
         }
         Op::SubDelete { name } => put_bytes(b, name.as_bytes()),
+        Op::Defer { key, to } => {
+            put_bytes(b, key.as_bytes());
+            put_i64(b, to.0);
+        }
         Op::SubAck { name, ids } => {
             put_bytes(b, name.as_bytes());
             put_positions(b, ids.iter().copied());
@@ -252,11 +259,11 @@ pub(crate) fn put_op_body(b: &mut Vec<u8>, op: &Op) {
     }
 }
 
-fn len32(n: usize) -> u32 {
+pub fn len32(n: usize) -> u32 {
     u32::try_from(n).expect("fewer than 4G items")
 }
 
-fn put_positions(b: &mut Vec<u8>, ps: impl ExactSizeIterator<Item = EvPos>) {
+pub fn put_positions(b: &mut Vec<u8>, ps: impl ExactSizeIterator<Item = EvPos>) {
     put_u32(b, len32(ps.len()));
     for (r, i) in ps {
         put_u64(b, r);
@@ -264,11 +271,11 @@ fn put_positions(b: &mut Vec<u8>, ps: impl ExactSizeIterator<Item = EvPos>) {
     }
 }
 
-fn dur_ns(d: std::time::Duration) -> u64 {
+pub fn dur_ns(d: std::time::Duration) -> u64 {
     u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
 }
 
-fn put_sub_config(b: &mut Vec<u8>, c: &SubConfig) {
+pub fn put_sub_config(b: &mut Vec<u8>, c: &SubConfig) {
     match &c.filter {
         Filter::Key(k) => {
             put_u8(b, 0);
@@ -298,7 +305,7 @@ fn put_sub_config(b: &mut Vec<u8>, c: &SubConfig) {
 }
 
 /// An event without its shard (the file's) and delivery count.
-pub(crate) fn put_event(b: &mut Vec<u8>, e: &Event) {
+pub fn put_event(b: &mut Vec<u8>, e: &Event) {
     put_u64(b, e.id.rev);
     put_u32(b, e.id.idx);
     put_bytes(b, e.key.as_bytes());
@@ -310,7 +317,7 @@ pub(crate) fn put_event(b: &mut Vec<u8>, e: &Event) {
     put_u64(b, e.missed);
 }
 
-pub(crate) fn put_sub_state(b: &mut Vec<u8>, name: &str, st: &SubState) {
+pub fn put_sub_state(b: &mut Vec<u8>, name: &str, st: &SubState) {
     put_bytes(b, name.as_bytes());
     put_sub_config(b, &st.cfg);
     put_u64(b, st.floor.0);
@@ -324,7 +331,7 @@ pub(crate) fn put_sub_state(b: &mut Vec<u8>, name: &str, st: &SubState) {
     }
 }
 
-fn catch_up_tag(c: CatchUp) -> u8 {
+pub fn catch_up_tag(c: CatchUp) -> u8 {
     match c {
         CatchUp::One => 1,
         CatchUp::All => 2,
@@ -332,7 +339,7 @@ fn catch_up_tag(c: CatchUp) -> u8 {
     }
 }
 
-fn put_spec(b: &mut Vec<u8>, spec: &ScheduleSpec, limits: Limits, catch_up: CatchUp) {
+pub fn put_spec(b: &mut Vec<u8>, spec: &ScheduleSpec, limits: Limits, catch_up: CatchUp) {
     put_bytes(b, spec.text().as_bytes());
     put_bytes(b, spec.tz().as_bytes());
     put_opt_i64(b, limits.until.map(|n| n.0));
@@ -340,7 +347,7 @@ fn put_spec(b: &mut Vec<u8>, spec: &ScheduleSpec, limits: Limits, catch_up: Catc
     put_u8(b, catch_up_tag(catch_up));
 }
 
-pub(crate) fn put_key_entry(b: &mut Vec<u8>, key: &str, ke: &KeyEntry) {
+pub fn put_key_entry(b: &mut Vec<u8>, key: &str, ke: &KeyEntry) {
     put_bytes(b, key.as_bytes());
     put_u64(b, ke.id);
     put_mode(b, ke.mode);
@@ -383,24 +390,24 @@ pub(crate) fn put_key_entry(b: &mut Vec<u8>, key: &str, ke: &KeyEntry) {
 
 // ---------- decoding ----------
 
-pub(crate) struct Dec<'a> {
+pub struct Dec<'a> {
     buf: &'a [u8],
     pos: usize,
 }
 
 impl<'a> Dec<'a> {
-    pub(crate) fn new(buf: &'a [u8]) -> Self {
+    pub fn new(buf: &'a [u8]) -> Self {
         Self { buf, pos: 0 }
     }
 
-    fn err<T>(&self, what: &'static str) -> Result<T, DecodeError> {
+    pub fn err<T>(&self, what: &'static str) -> Result<T, DecodeError> {
         Err(DecodeError {
             pos: self.pos,
             what,
         })
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.pos == self.buf.len()
     }
 
@@ -413,26 +420,31 @@ impl<'a> Dec<'a> {
         Ok(s)
     }
 
-    pub(crate) fn u8(&mut self) -> Result<u8, DecodeError> {
+    pub fn u8(&mut self) -> Result<u8, DecodeError> {
         Ok(self.take(1)?[0])
     }
-    pub(crate) fn u32(&mut self) -> Result<u32, DecodeError> {
+    pub fn u16(&mut self) -> Result<u16, DecodeError> {
+        Ok(u16::from_le_bytes(
+            self.take(2)?.try_into().expect("2 bytes"),
+        ))
+    }
+    pub fn u32(&mut self) -> Result<u32, DecodeError> {
         Ok(u32::from_le_bytes(
             self.take(4)?.try_into().expect("4 bytes"),
         ))
     }
-    pub(crate) fn u64(&mut self) -> Result<u64, DecodeError> {
+    pub fn u64(&mut self) -> Result<u64, DecodeError> {
         Ok(u64::from_le_bytes(
             self.take(8)?.try_into().expect("8 bytes"),
         ))
     }
-    pub(crate) fn i64(&mut self) -> Result<i64, DecodeError> {
+    pub fn i64(&mut self) -> Result<i64, DecodeError> {
         Ok(i64::from_le_bytes(
             self.take(8)?.try_into().expect("8 bytes"),
         ))
     }
 
-    fn bool(&mut self) -> Result<bool, DecodeError> {
+    pub fn bool(&mut self) -> Result<bool, DecodeError> {
         match self.u8()? {
             0 => Ok(false),
             1 => Ok(true),
@@ -440,21 +452,21 @@ impl<'a> Dec<'a> {
         }
     }
 
-    fn bytes(&mut self) -> Result<&'a [u8], DecodeError> {
+    pub fn bytes(&mut self) -> Result<&'a [u8], DecodeError> {
         let n = self.u32()? as usize;
         self.take(n)
     }
 
-    fn str(&mut self) -> Result<&'a str, DecodeError> {
+    pub fn str(&mut self) -> Result<&'a str, DecodeError> {
         let b = self.bytes()?;
         std::str::from_utf8(b).or_else(|_| self.err("invalid UTF-8"))
     }
 
-    fn key(&mut self) -> Result<Key, DecodeError> {
+    pub fn key(&mut self) -> Result<Key, DecodeError> {
         Ok(Arc::from(self.str()?))
     }
 
-    fn opt_u64(&mut self) -> Result<Option<u64>, DecodeError> {
+    pub fn opt_u64(&mut self) -> Result<Option<u64>, DecodeError> {
         match self.u8()? {
             0 => Ok(None),
             1 => Ok(Some(self.u64()?)),
@@ -462,11 +474,11 @@ impl<'a> Dec<'a> {
         }
     }
 
-    fn opt_i64(&mut self) -> Result<Option<i64>, DecodeError> {
+    pub fn opt_i64(&mut self) -> Result<Option<i64>, DecodeError> {
         Ok(self.opt_u64()?.map(u64::cast_signed))
     }
 
-    pub(crate) fn value(&mut self) -> Result<Value, DecodeError> {
+    pub fn value(&mut self) -> Result<Value, DecodeError> {
         Ok(match self.u8()? {
             0 => Value::None,
             1 => Value::Str(Arc::from(self.str()?)),
@@ -490,7 +502,7 @@ impl<'a> Dec<'a> {
         })
     }
 
-    fn positions(&mut self) -> Result<Vec<EvPos>, DecodeError> {
+    pub fn positions(&mut self) -> Result<Vec<EvPos>, DecodeError> {
         let n = self.u32()? as usize;
         let mut v = Vec::with_capacity(n.min(1 << 16));
         for _ in 0..n {
@@ -499,11 +511,11 @@ impl<'a> Dec<'a> {
         Ok(v)
     }
 
-    fn duration(&mut self) -> Result<std::time::Duration, DecodeError> {
+    pub fn duration(&mut self) -> Result<std::time::Duration, DecodeError> {
         Ok(std::time::Duration::from_nanos(self.u64()?))
     }
 
-    fn sub_config(&mut self) -> Result<SubConfig, DecodeError> {
+    pub fn sub_config(&mut self) -> Result<SubConfig, DecodeError> {
         let filter = match self.u8()? {
             0 => Filter::Key(self.key()?),
             1 => Filter::Prefix(self.str()?.into()),
@@ -531,7 +543,7 @@ impl<'a> Dec<'a> {
         })
     }
 
-    pub(crate) fn event(&mut self, shard: u16) -> Result<Event, DecodeError> {
+    pub fn event(&mut self, shard: u16) -> Result<Event, DecodeError> {
         Ok(Event {
             id: EventId {
                 shard,
@@ -549,7 +561,7 @@ impl<'a> Dec<'a> {
         })
     }
 
-    pub(crate) fn sub_state(&mut self, shard: u16) -> Result<(Key, SubState), DecodeError> {
+    pub fn sub_state(&mut self, shard: u16) -> Result<(Key, SubState), DecodeError> {
         let name = self.key()?;
         let cfg = self.sub_config()?;
         let floor = (self.u64()?, self.u32()?);
@@ -574,7 +586,7 @@ impl<'a> Dec<'a> {
         ))
     }
 
-    fn mode_tag(&mut self, t: u8) -> Result<Mode, DecodeError> {
+    pub fn mode_tag(&mut self, t: u8) -> Result<Mode, DecodeError> {
         match t {
             1 => Ok(Mode::Single),
             2 => Ok(Mode::History {
@@ -585,7 +597,7 @@ impl<'a> Dec<'a> {
         }
     }
 
-    pub(crate) fn op_body(&mut self, t: u8) -> Result<Op, DecodeError> {
+    pub fn op_body(&mut self, t: u8) -> Result<Op, DecodeError> {
         Ok(match t {
             tag::SET => {
                 let key = self.key()?;
@@ -681,6 +693,10 @@ impl<'a> Dec<'a> {
                 cfg: self.sub_config()?,
             },
             tag::SUB_DELETE => Op::SubDelete { name: self.key()? },
+            tag::DEFER => Op::Defer {
+                key: self.key()?,
+                to: Nanos(self.i64()?),
+            },
             tag::SUB_ACK => Op::SubAck {
                 name: self.key()?,
                 ids: self.positions()?,
@@ -699,7 +715,7 @@ impl<'a> Dec<'a> {
         })
     }
 
-    fn catch_up(&self, t: u8) -> Result<CatchUp, DecodeError> {
+    pub fn catch_up(&self, t: u8) -> Result<CatchUp, DecodeError> {
         match t {
             1 => Ok(CatchUp::One),
             2 => Ok(CatchUp::All),
@@ -708,7 +724,7 @@ impl<'a> Dec<'a> {
         }
     }
 
-    fn spec(&mut self) -> Result<(ScheduleSpec, Limits, CatchUp), DecodeError> {
+    pub fn spec(&mut self) -> Result<(ScheduleSpec, Limits, CatchUp), DecodeError> {
         let text = self.str()?;
         let tz = self.str()?;
         let spec = ScheduleSpec::parse(text, tz).or_else(|_| self.err("bad schedule"))?;
@@ -720,7 +736,7 @@ impl<'a> Dec<'a> {
         Ok((spec, limits, self.catch_up(t)?))
     }
 
-    pub(crate) fn key_entry(&mut self) -> Result<(Key, KeyEntry), DecodeError> {
+    pub fn key_entry(&mut self) -> Result<(Key, KeyEntry), DecodeError> {
         let key = self.key()?;
         let id = self.u64()?;
         let mt = self.u8()?;
@@ -891,6 +907,10 @@ mod tests {
             },
             Op::SubDelete {
                 name: Arc::from("s"),
+            },
+            Op::Defer {
+                key: Arc::from("d"),
+                to: Nanos(-9),
             },
             Op::SubAck {
                 name: Arc::from("s"),

@@ -31,6 +31,24 @@ impl std::fmt::Display for EventId {
     }
 }
 
+impl std::str::FromStr for EventId {
+    type Err = String;
+
+    /// `shard-rev-idx`, as `Display` writes it.
+    fn from_str(s: &str) -> Result<Self, String> {
+        let bad = || format!("bad event id {s:?} (want shard-rev-idx)");
+        let mut p = s.split('-');
+        let (Some(a), Some(b), Some(c), None) = (p.next(), p.next(), p.next(), p.next()) else {
+            return Err(bad());
+        };
+        Ok(Self {
+            shard: a.parse().map_err(|_| bad())?,
+            rev: b.parse().map_err(|_| bad())?,
+            idx: c.parse().map_err(|_| bad())?,
+        })
+    }
+}
+
 /// An entry's time arrived (created after the `Fire` op is applied).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Event {

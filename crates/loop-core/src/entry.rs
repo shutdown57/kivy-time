@@ -51,13 +51,13 @@ impl Mode {
     };
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Entries {
     Single(Entry),
     History(OrdMap<(Nanos, u32), Entry>),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct KeyEntry {
     pub id: KeyId,
     pub mode: Mode,
@@ -207,6 +207,12 @@ pub enum Op {
         items: Vec<(Key, Nanos, u32)>,
         catch_up: Option<CatchUp>,
         at: Nanos,
+    },
+    /// Moves the key's pending entry (the schedule's, else the latest
+    /// pending one) to `to`. A repeating key keeps its schedule.
+    Defer {
+        key: Key,
+        to: Nanos,
     },
     /// Durable subscriptions (docs/events.md); per shard, see `subs`.
     SubCreate {
