@@ -32,11 +32,43 @@ pub struct Config {
     pub unix: Unix,
     pub http: Http,
     pub auth: Auth,
+    pub resp: Resp,
     pub webhooks: Webhooks,
     pub log: Log,
     pub metrics: Metrics,
     /// `[[hooks]]`: commands run for matching events.
     pub hooks: Vec<Hook>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Resp {
+    /// `host:port` for the Redis protocol (docs/resp.md); empty = off.
+    pub listen: String,
+    /// PEM certificate chain and key: TLS on this listener.
+    pub tls_cert: Option<PathBuf>,
+    pub tls_key: Option<PathBuf>,
+    pub max_connections: u32,
+    /// Unparsed input kept per client (pipelines, a large command).
+    pub query_buffer_max_bytes: u64,
+    /// Items in one command.
+    pub multibulk_max: u32,
+    /// One inline (non-RESP) command line.
+    pub inline_max_bytes: u32,
+}
+
+impl Default for Resp {
+    fn default() -> Self {
+        Self {
+            listen: String::new(),
+            tls_cert: None,
+            tls_key: None,
+            max_connections: 10_000,
+            query_buffer_max_bytes: 1 << 30,
+            multibulk_max: 1_000_000,
+            inline_max_bytes: 64 << 10,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -525,6 +557,7 @@ const SECTIONS: &[&str] = &[
     "unix",
     "http",
     "auth",
+    "resp",
     "webhooks",
     "log",
     "metrics",
@@ -664,6 +697,19 @@ impl Config {
             }
         }
         self.validate_delivery().map_err(ConfigError::Invalid)?;
+        if !self.resp.listen.is_empty() {
+            let a: std::net::SocketAddr = self.resp.listen.parse().map_err(|e| {
+                ConfigError::Invalid(format!("resp.listen {:?}: {e}", self.resp.listen))
+            })?;
+            if !a.ip().is_loopback() && self.auth.tokens.is_empty() {
+                return bad(format!(
+                    "resp.listen {a}: a non-loopback address needs [[auth.tokens]]"
+                ));
+            }
+            if self.resp.tls_cert.is_some() != self.resp.tls_key.is_some() {
+                return bad("resp.tls_cert and resp.tls_key go together".into());
+            }
+        }
         if self.durability.flush_interval_ms == 0 {
             return bad("durability.flush_interval_ms: must be at least 1".into());
         }

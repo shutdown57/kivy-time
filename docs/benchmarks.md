@@ -144,3 +144,21 @@ The 1M ops/s target is met only with batching (`Write` takes many ops).
 With one op per request the cost is per request: client task, server task and
 one `submit` each. The planned fix (P16) is for the server to merge
 consecutive `Write` frames from a connection into one `submit`.
+
+## RESP: pipelined `LOOP.SET` (P11)
+
+`cargo test --release -p loop-server --test resp bench -- --ignored --nocapture`.
+The server and the client run in one process on a 16-core desktop, with async
+durability and 2,048,000 or more commands per run. The client counts replies without
+parsing them. Set `B_CONNS` and `B_DEPTH` to change the load.
+
+| Connections | Pipeline depth | ops/s |
+|---|---|---|
+| 32 | 16 | 0.77M |
+| 32 | 64 | 1.04M |
+
+Each pipelined run of writes from a connection becomes one `submit`, so the
+cost is mostly per batch: deeper pipelines go past 1M ops/s, and `-P 16` does
+not yet. `redis-benchmark` isn't installed here. With it the client would run in
+a separate process, on cores the server doesn't use. Merging batches from
+several connections into one `submit` (P16) is the next step.

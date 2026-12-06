@@ -82,12 +82,20 @@ pub fn serve(
                 .map_err(|err| ServeError::Bind { path: cfg.http.listen.clone(), err })?;
             Some(l)
         };
+        let resp_l = if cfg.resp.listen.is_empty() {
+            None
+        } else {
+            let l = tokio::net::TcpListener::bind(&cfg.resp.listen)
+                .await
+                .map_err(|err| ServeError::Bind { path: cfg.resp.listen.clone(), err })?;
+            Some(l)
+        };
         let metrics = if cfg.metrics.enabled {
             crate::metrics::install().map_err(|e| tracing::warn!("metrics: {e}")).ok()
         } else {
             None
         };
-        tracing::info!(socket = %path.display(), http = %cfg.http.listen, shards = db.shards(), "loop is ready");
+        tracing::info!(socket = %path.display(), http = %cfg.http.listen, resp = %cfg.resp.listen, shards = db.shards(), "loop is ready");
         notify(env, "READY=1");
 
         let (stop_tx, stop_rx) = watch::channel(false);
@@ -96,6 +104,15 @@ pub fn serve(
         let unix_task = tokio::spawn(unix::run(listener, ctx, stop_rx.clone()));
         let app = crate::http::App::new(db.clone(), cfg, stop_rx.clone(), metrics).map_err(ServeError::Tls)?;
         let deliveries = crate::webhooks::start(&db, cfg, &stop_rx).await.map_err(ServeError::Delivery)?;
+        crate::http::tls::files(cfg.resp.tls_cert.as_deref(), cfg.resp.tls_key.as_deref()).map_err(ServeError::Tls)?;
+        let resp_task = resp_l.map(|l| {
+            let (app, stop) = (app.clone(), stop_rx.clone());
+            tokio::spawn(async move {
+                if let Err(e) = crate::resp::run(l, app, stop, grace).await {
+                    tracing::error!("resp: {e}");
+                }
+            })
+        });
         let http_task = tcp.map(|l| tokio::spawn(crate::http::run(l, app.clone(), stop_rx, grace)));
         let watchdog = env
             .get("WATCHDOG_USEC")
@@ -128,6 +145,9 @@ pub fn serve(
         let drained = async {
             let _ = unix_task.await;
             if let Some(h) = http_task {
+                let _ = h.await;
+            }
+            if let Some(h) = resp_task {
                 let _ = h.await;
             }
             for d in deliveries {

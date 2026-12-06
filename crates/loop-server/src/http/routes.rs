@@ -132,7 +132,7 @@ impl super::App {
         }
     }
 
-    fn durability(&self, o: &Opts) -> Result<DurabilityMode> {
+    pub(crate) fn durability(&self, o: &Opts) -> Result<DurabilityMode> {
         Ok(match o.durability.as_deref() {
             None => self.durability,
             Some("async") => DurabilityMode::Async,
@@ -284,7 +284,7 @@ fn precondition(e: ApiError, cond: bool) -> ApiError {
     }
 }
 
-fn result_json(r: &OpResult) -> J {
+pub(crate) fn result_json(r: &OpResult) -> J {
     match r {
         OpResult::Put { rev, time, seq } => {
             json!({"rev": rev, "seq": seq, "entry_id": format!("{}:{}", time.0, seq)})
@@ -458,7 +458,7 @@ pub struct WriteBody {
 }
 
 impl super::App {
-    fn write_op(&self, o: &Opts, key: Key, w: WriteBody, append: bool) -> Result<Op> {
+    pub(crate) fn write_op(&self, o: &Opts, key: Key, w: WriteBody, append: bool) -> Result<Op> {
         let value = json::parse_value(&w.value, w.ty.as_deref()).map_err(ApiError::bad)?;
         let unproc = |e: String| ApiError::new(Code::Unprocessable, e);
         let write = input::Write {

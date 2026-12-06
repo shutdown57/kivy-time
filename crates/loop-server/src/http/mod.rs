@@ -3,9 +3,9 @@
 pub mod auth;
 mod idem;
 pub mod problem;
-mod routes;
+pub(crate) mod routes;
 mod sse;
-mod tls;
+pub mod tls;
 mod ws;
 
 use std::collections::HashMap;

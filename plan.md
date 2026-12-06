@@ -927,6 +927,44 @@ loop set|append|get|history|del|cas|exists|at|range|next|keys|defer|watch|ack|na
 - connection tests with redis-py, ioredis, go-redis v9 (`HELLO` + `SETINFO`), Jedis and redis-rs, run in CI containers
 - fuzz target `resp`
 
+**Built in P11 (rev 3): RESP frontend.**
+- `loop-server/src/resp/{mod,parser,cmds,pubsub}.rs` (the planned `compat` lives in `cmds`).
+- **Parser:** own parser. Multibulk and inline; limits (bulk = `value_max_bytes` + 1 KiB, `multibulk_max`, `inline_max_bytes`, `query_buffer_max_bytes`) are checked before allocating. Protocol errors reply `-ERR Protocol error` and close.
+- **Encoder:** RESP2 and RESP3 (maps, `_`, `#`, `,`, `>` pushes; no attribute type). JSON → RESP for structured replies.
+- **The fuzz target is a proptest** (never panics, never over-consumes, round-trips) because cargo-fuzz isn't installed. A `fuzz/resp` target comes with the fuzz workspace (P15).
+- **Design: routed through HTTP.**
+  - Most `LOOP.*` commands become an in-process request to the axum router (`tower_service::Service::call`) with the connection's token. They get exactly the HTTP behaviour (parsing, scopes, errors, rate limits) with no duplicated logic.
+  - The `ROUTED` table maps positionals and options to path, query and body.
+  - Exceptions: `LOOP.CAS` (If-Match / If-None-Match), `LOOP.SUB.DLQ` actions, and the batched writes.
+- **Pipelining:**
+  - All complete commands in the buffer run in order, with replies in order.
+  - A run of `LOOP.SET` / `LOOP.APPEND` / `SET` (same durability, up to `batch_max`) becomes **one `Db::submit`** using `App::write_op`, so `GET` after `SET` in a pipeline sees the write.
+  - Benchmark (in-process client, 16 cores): **0.77M ops/s at -P16 × 32 connections, 1.04M at -P64**. The 1M target at -P16 is not met yet; the cost is per batch, so merging batches across connections (P16) is the fix. `redis-benchmark` isn't installed.
+- **Auth:**
+  - `AUTH [user] token` and `HELLO … AUTH`; `-NOAUTH`, `-WRONGPASS`, `-NOPERM`. `RESET` logs out.
+  - The version switch in `HELLO` applies only after a successful login (a bug the test found).
+  - Aliases and batched writes use the scopes from login time and skip per-command rate limits; routed commands re-check per call. Documented.
+  - A non-loopback `resp.listen` needs tokens.
+- **Compatibility:** `HELLO`, `CLIENT SETINFO|SETNAME|GETNAME|ID|INFO`, `SELECT 0`, `INFO` (`redis_version:7.4.0`, `loading:0`), `COMMAND [COUNT|LIST|INFO|DOCS]` (DOCS empty), `CONFIG GET` (empty), `DBSIZE`, `TIME`, Redis-style unknown-command errors.
+- **Aliases:** value = time.
+  - `SET key time`, `GET`, `DEL`, `EXISTS`, `TYPE`, `KEYS` / `SCAN` (glob with the literal-prefix range; the cursor is the hex of the last key).
+  - `ZADD [NX|XX] [CH]`, `ZRANGEBYSCORE`, `ZRANGE … BYSCORE`, `ZSCORE`, `ZREM`, `ZCARD` on `loop:due` = `loop:time` (one set: keys by latest-entry time, string ns scores).
+  - **Simplified:** `loop:due` isn't limited to pending entries; GT/LT/INCR and rank ranges are refused.
+- **Pub/sub:**
+  - `SUBSCRIBE loop:due:<key>`, `PSUBSCRIBE loop:due:<prefix>*` (trailing `*` only). One plain watch per subscription (`Overflow::Disconnect`); falling behind `subscriber_queue` disconnects the client (the output buffer limit).
+  - The RESP2 subscribed-mode restriction; RESP3 pushes.
+  - **`loop:changes:<key>` is not built**: the core has no write-change stream. Add it if a client needs change notifications.
+- **TLS:** `[resp] tls_cert/tls_key` via `http::tls::files` (restart to change). Cross-protocol guard on `POST` / `Host:`. `max_connections` gets `-ERR max number of clients reached`.
+- **Tests** (`tests/resp.rs`):
+  - raw bytes: handshake and compat commands; cross-protocol; protocol error
+  - auth and scopes; native commands over redis-rs 1.8 in RESP2 and RESP3; aliases; durable subscriptions
+  - pub/sub: RESP2 restrictions, RESP3 push, slow-subscriber disconnect
+  - pipelining order with interleaved reads and errors; TLS
+  - **redis-py 8.2** (both protocols, SETINFO, pub/sub) when `REDIS_PY_PYTHON` is set
+  - the benchmark is `#[ignore]`
+- **Client checks not done here:** ioredis, go-redis, Jedis and `redis-cli` aren't installed; they belong in the CI client matrix (P15).
+- Mutation check: dropping the scope check from batched writes fails the auth test.
+
 ### P12: Storage extensions (`engine/fjall.rs`, `vlog.rs`, `wal/io_uring.rs`)
 **FjallEngine** (fjall 3, feature `fjall`):
 - one `Database`, with `Keyspace`s `keys`, `by_time`, `due`, `entries`, `meta`

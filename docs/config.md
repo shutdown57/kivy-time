@@ -139,6 +139,20 @@ Each `[[auth.tokens]]` table (`loop token create` prints one):
 
 Tokens are reloaded on SIGHUP and `POST /v1/admin/reload`.
 
+## [resp]
+
+The Redis protocol listener (docs/resp.md). Changes need a restart.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `listen` | `""` (off) | `host:port`, e.g. `127.0.0.1:6380`. A non-loopback address needs `[[auth.tokens]]`. |
+| `tls_cert` | unset | PEM certificate chain: TLS on this listener. Needs `tls_key`. |
+| `tls_key` | unset | PEM private key. |
+| `max_connections` | `10000` | Further clients get `-ERR max number of clients reached`. |
+| `query_buffer_max_bytes` | `1073741824` | Unparsed input kept per client. Past it, the client is disconnected. |
+| `multibulk_max` | `1000000` | Items in one command. A bulk string may be up to `[limits] value_max_bytes` + 1 KiB. |
+| `inline_max_bytes` | `65536` | One inline (plain text) command line. |
+
 ## [webhooks]
 
 Webhook deliveries (docs/webhooks.md). Changes need a restart.

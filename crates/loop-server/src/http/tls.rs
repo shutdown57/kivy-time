@@ -13,7 +13,18 @@ use crate::config::Http;
 /// # Errors
 /// Unreadable or invalid PEM, or a key that doesn't match.
 pub fn load(h: &Http) -> Result<Option<ServerConfig>, String> {
-    let (Some(cert), Some(key)) = (&h.tls_cert, &h.tls_key) else {
+    files(h.tls_cert.as_deref(), h.tls_key.as_deref())
+}
+
+/// The server config for a PEM chain and key, or `None` without them.
+///
+/// # Errors
+/// Unreadable or invalid PEM, or a key that doesn't match.
+pub fn files(
+    cert: Option<&std::path::Path>,
+    key: Option<&std::path::Path>,
+) -> Result<Option<ServerConfig>, String> {
+    let (Some(cert), Some(key)) = (cert, key) else {
         return Ok(None);
     };
     let chain = CertificateDer::pem_file_iter(cert)
