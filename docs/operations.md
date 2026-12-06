@@ -8,6 +8,7 @@ Prometheus metrics, served at `/metrics` once the HTTP API exists (P9). Names us
 |---|---|---|---|
 | `loop_build_info` | gauge | `version` | Build information; the value is always 1. |
 | `loop_start_time_seconds` | gauge | | Process start time in seconds since the Unix epoch. |
+| `loop_deliveries_total` | counter | `kind`, `target`, `outcome` | Webhook and hook delivery attempts by outcome (ok, failed, dead = sent to the DLQ, gone = 410). |
 
 ## Logging
 

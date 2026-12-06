@@ -377,13 +377,7 @@ fn range_cursor_text(c: &RangeCursor) -> String {
 }
 
 /// `jobs/*` = prefix, `*` or empty = everything, else one key.
-pub fn filter(s: &str) -> Filter {
-    match s.strip_suffix('*') {
-        Some(p) => Filter::Prefix(p.into()),
-        None if s.is_empty() => Filter::Prefix("".into()),
-        None => Filter::Key(Key::from(s)),
-    }
-}
+pub use crate::input::filter;
 
 pub fn filter_text(f: &Filter) -> String {
     match f {

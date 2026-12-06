@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod db;
+pub mod hooks;
 pub mod http;
 pub mod input;
 pub mod json;
@@ -10,3 +11,4 @@ pub mod metrics;
 pub mod serve;
 pub mod tokens;
 pub mod unix;
+pub mod webhooks;

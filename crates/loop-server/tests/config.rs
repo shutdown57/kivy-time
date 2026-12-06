@@ -178,14 +178,29 @@ fn every_key_documented() {
             doc.contains(&format!("[{section}]")),
             "[{section}] missing from docs/config.md"
         );
-        for key in keys.as_table().unwrap().keys() {
+        let Some(keys) = keys.as_table() else {
+            continue; // `[[hooks]]`, checked below
+        };
+        for key in keys.keys() {
             assert!(
                 doc.contains(&format!("`{key}`")),
                 "{section}.{key} missing from docs/config.md"
             );
         }
     }
-    for opt in ["data_dir", "realtime_priority", "cpu", "file_dir"] {
+    for opt in [
+        "data_dir",
+        "realtime_priority",
+        "cpu",
+        "file_dir",
+        "[[hooks]]",
+        "[[webhooks.endpoints]]",
+        "secrets",
+        "command",
+        "timeout_secs",
+        "max_concurrency",
+        "max_attempts",
+    ] {
         assert!(
             doc.contains(&format!("`{opt}`")),
             "{opt} missing from docs/config.md"

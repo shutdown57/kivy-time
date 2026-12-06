@@ -32,8 +32,97 @@ pub struct Config {
     pub unix: Unix,
     pub http: Http,
     pub auth: Auth,
+    pub webhooks: Webhooks,
     pub log: Log,
     pub metrics: Metrics,
+    /// `[[hooks]]`: commands run for matching events.
+    pub hooks: Vec<Hook>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Webhooks {
+    /// Wait before each attempt (the first is usually `0s`); its length is
+    /// the number of attempts. After the last one the event goes to the DLQ.
+    pub retry_schedule: Vec<String>,
+    /// Allow private, loopback and link-local addresses (SSRF protection off).
+    pub allow_private: bool,
+    /// Hosts (names or IPs) exempt from the private-address check.
+    pub allow_hosts: Vec<String>,
+    pub https_only: bool,
+    pub connect_timeout_ms: u64,
+    /// Whole request, response body included.
+    pub timeout_ms: u64,
+    /// Response bodies are read up to this size, then dropped.
+    pub max_response_bytes: u32,
+    /// Requests in flight per receiving host, across endpoints.
+    pub per_host_concurrency: u32,
+    /// Deliveries in flight per endpoint.
+    pub max_inflight: u32,
+    pub endpoints: Vec<Endpoint>,
+}
+
+impl Default for Webhooks {
+    fn default() -> Self {
+        Self {
+            retry_schedule: ["0s", "5s", "5m", "30m", "2h", "5h", "10h", "10h"]
+                .map(String::from)
+                .to_vec(),
+            allow_private: false,
+            allow_hosts: Vec::new(),
+            https_only: false,
+            connect_timeout_ms: 5000,
+            timeout_ms: 15000,
+            max_response_bytes: 64 << 10,
+            per_host_concurrency: 8,
+            max_inflight: 16,
+            endpoints: Vec::new(),
+        }
+    }
+}
+
+/// One `[[webhooks.endpoints]]` receiver.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Endpoint {
+    pub name: String,
+    pub url: String,
+    /// `key`, `prefix*`, `*` or empty (everything).
+    #[serde(default)]
+    pub filter: String,
+    /// `whsec_<base64>`. Every secret signs (rotation: add the new one, then
+    /// drop the old one once receivers have it).
+    pub secrets: Vec<String>,
+}
+
+/// One `[[hooks]]` command.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hook {
+    pub name: String,
+    #[serde(default)]
+    pub filter: String,
+    /// argv; run without a shell.
+    pub command: Vec<String>,
+    #[serde(default = "Hook::default_timeout")]
+    pub timeout_secs: u64,
+    #[serde(default = "Hook::default_concurrency")]
+    pub max_concurrency: u32,
+    /// Runs per event before it goes to the DLQ.
+    #[serde(default = "Hook::default_attempts")]
+    pub max_attempts: u32,
+}
+
+impl Hook {
+    fn default_timeout() -> u64 {
+        30
+    }
+    fn default_concurrency() -> u32 {
+        1
+    }
+    fn default_attempts() -> u32 {
+        5
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -436,6 +525,7 @@ const SECTIONS: &[&str] = &[
     "unix",
     "http",
     "auth",
+    "webhooks",
     "log",
     "metrics",
 ];
@@ -496,13 +586,19 @@ impl Config {
         toml::to_string_pretty(&Self::default()).expect("default config serializes")
     }
 
-    /// The config as TOML. There are no secrets yet; tokens (P9) will be hidden here.
+    /// The config as TOML, webhook secrets hidden (tokens are stored hashed).
     ///
     /// # Panics
     /// Never: every config value serializes.
     #[must_use]
     pub fn to_toml(&self) -> String {
-        toml::to_string_pretty(self).expect("config serializes")
+        let mut c = self.clone();
+        for e in &mut c.webhooks.endpoints {
+            e.secrets
+                .iter_mut()
+                .for_each(|s| *s = "whsec_<hidden>".into());
+        }
+        toml::to_string_pretty(&c).expect("config serializes")
     }
 
     /// Checks values serde can't.
@@ -567,8 +663,68 @@ impl Config {
                     .map_err(|e| ConfigError::Invalid(format!("auth.tokens {:?}: {e}", t.name)))?;
             }
         }
+        self.validate_delivery().map_err(ConfigError::Invalid)?;
         if self.durability.flush_interval_ms == 0 {
             return bad("durability.flush_interval_ms: must be at least 1".into());
+        }
+        Ok(())
+    }
+
+    fn validate_delivery(&self) -> Result<(), String> {
+        let w = &self.webhooks;
+        if w.retry_schedule.is_empty() {
+            return Err("webhooks.retry_schedule: needs at least one entry".into());
+        }
+        for (i, d) in w.retry_schedule.iter().enumerate() {
+            let d =
+                crate::input::duration(d).map_err(|e| format!("webhooks.retry_schedule: {e}"))?;
+            if i == 0 && !d.is_zero() {
+                return Err(
+                    "webhooks.retry_schedule: the first attempt is immediate; start with \"0s\""
+                        .into(),
+                );
+            }
+        }
+        if w.timeout_ms == 0 || w.per_host_concurrency == 0 || w.max_inflight == 0 {
+            return Err(
+                "webhooks: timeout_ms, per_host_concurrency and max_inflight must be at least 1"
+                    .into(),
+            );
+        }
+        let name_ok = |n: &str| {
+            !n.is_empty()
+                && n.len() <= 64
+                && n.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        };
+        let mut seen = std::collections::HashSet::new();
+        for e in &w.endpoints {
+            let at = format!("webhooks.endpoints {:?}", e.name);
+            if !name_ok(&e.name) || !seen.insert(&e.name) {
+                return Err(format!("{at}: names are unique, 1-64 of A-Z a-z 0-9 - _"));
+            }
+            crate::webhooks::check_url(&e.url, w.https_only).map_err(|m| format!("{at}: {m}"))?;
+            if e.secrets.is_empty() {
+                return Err(format!("{at}: needs a secret (whsec_...)"));
+            }
+            for s in &e.secrets {
+                crate::webhooks::sign::key(s).map_err(|m| format!("{at}: {m}"))?;
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        for h in &self.hooks {
+            let at = format!("hooks {:?}", h.name);
+            if !name_ok(&h.name) || !seen.insert(&h.name) {
+                return Err(format!("{at}: names are unique, 1-64 of A-Z a-z 0-9 - _"));
+            }
+            if h.command.first().is_none_or(String::is_empty) {
+                return Err(format!("{at}: command needs a program"));
+            }
+            if h.timeout_secs == 0 || h.max_concurrency == 0 || h.max_attempts == 0 {
+                return Err(format!(
+                    "{at}: timeout_secs, max_concurrency and max_attempts must be at least 1"
+                ));
+            }
         }
         Ok(())
     }

@@ -860,6 +860,38 @@ loop set|append|get|history|del|cas|exists|at|range|next|keys|defer|watch|ack|na
 - retry / Retry-After / 410 / DLQ tests
 - hook timeout and concurrency tests
 
+**Built in P10 (rev 3): webhooks and hooks.**
+- `loop-server/src/webhooks/{mod,sign,ssrf}.rs` and `hooks.rs`.
+- **One delivery loop** (`webhooks::deliver`) for both. Each target is a durable subscription (`webhook/<name>`, `hook/<name>`, `Deliver::New`). The loop fetches up to its free concurrency slots and runs the send. Then:
+  - ok → ack
+  - retry → `nack` with the next schedule step (±20% jitter) or `Retry-After` (capped at 1 day)
+  - after the last attempt → `nack(0)`; the core's `max_deliveries` moves the event to the DLQ on the next fetch, with an `error` log and `loop_deliveries_total{outcome="dead"}`
+  - 410 → the endpoint stops until restart (`ponytail:` note: its subscription keeps holding retained events)
+- The loop polls `fetch` with 2 → 200 ms backoff, like the HTTP long poll.
+- **Subscriptions are reconciled at start:** missing ones are created; `webhook/*` and `hook/*` subscriptions no longer configured are deleted; changed ones are recreated (they start over from new events). A test checks that a restart with the same config keeps pending events.
+- **Config:** `[webhooks]` plus `[[webhooks.endpoints]]` and `[[hooks]]`; restart only, no reload. Secrets are hidden in `to_toml` (`config show`, `/v1/admin/config`). Endpoints and hooks are configured only in the config file; registering them through the HTTP API can come later if needed.
+- **Signing:** hmac 0.13 + sha2 0.11 + base64 0.23. One signature per secret (rotation). The body is `{type: "loop.due", timestamp, data: event}`.
+  - Checked against the Svix/Standard Webhooks test vector in a unit test.
+  - In the integration test, checked by the **official `standardwebhooks` Python package**, for both secrets, when `STANDARDWEBHOOKS_PYTHON` points at a Python that has it (otherwise skipped with a note). CI should install it.
+- **SSRF** (reqwest 0.13, rustls via aws-lc-rs like the server):
+  - A custom `Resolve` checks every answer and refuses the host if any address is blocked. reqwest connects to exactly those addresses.
+  - IP literals (which reqwest doesn't resolve) are checked at start and on every send.
+  - Blocked ranges: the plan's list plus 192.0.0/24, 198.18/15, 240/4, documentation ranges, IPv4-compatible, NAT64 and 6to4 with a blocked v4.
+  - `no_proxy()`; `redirect::Policy::none()`; connect and total timeouts; response body read up to a cap; per-host semaphores.
+- **Hooks:** tokio process, no shell, own process group, `kill_on_drop`. A timeout kills the whole group. Attempts wait 1s, 5s, 30s, then 5m.
+- Metric `loop_deliveries_total{kind,target,outcome}`.
+- New dependencies: reqwest, hmac, base64; tokio `process`. rcgen and tokio-tungstenite are dev-only from P9b.
+- Docs: docs/webhooks.md (receivers with the official Python and Node packages, retries, SSRF, hooks, `MemoryDenyWriteExecute`), docs/config.md.
+- Tests (`tests/webhooks.rs`, local axum receiver):
+  - signatures; filter; headers; traceparent
+  - retry schedule timing; Retry-After; same `webhook-id` on retries; DLQ after the last attempt; 410 stops the endpoint; clean stop
+  - SSRF: IP literals including `::ffff:127.0.0.1`, `::1` and metadata; a name resolving to loopback; `allow_hosts`; redirect not followed; `https_only`
+  - unit tests: the full blocked/allowed matrix and a rebinding resolver
+  - hooks: concurrency cap reached but not exceeded; stdin and env; timeout kills the group and children, retry, then DLQ; reconcile removes dropped hooks
+- Mutation checks:
+  - dropping the `.` after the timestamp in the signed content fails the official verification
+  - skipping the resolver check fails the SSRF test
+
 ### P11: RESP (Redis protocol) frontend (`resp/`)
 **Parser and transport:**
 - own parser with **limits enforced before allocating** (see Limits); fuzzed

@@ -21,6 +21,7 @@ pub struct Def {
 
 pub const BUILD_INFO: &str = "loop_build_info";
 pub const START_TIME: &str = "loop_start_time_seconds";
+pub const DELIVERIES: &str = "loop_deliveries_total";
 
 /// Every metric `loop` exports. Each phase adds its own here.
 pub const METRICS: &[Def] = &[
@@ -35,6 +36,12 @@ pub const METRICS: &[Def] = &[
         kind: Kind::Gauge,
         help: "Process start time in seconds since the Unix epoch.",
         labels: &[],
+    },
+    Def {
+        name: DELIVERIES,
+        kind: Kind::Counter,
+        help: "Webhook and hook delivery attempts by outcome (ok, failed, dead = sent to the DLQ, gone = 410).",
+        labels: &["kind", "target", "outcome"],
     },
 ];
 

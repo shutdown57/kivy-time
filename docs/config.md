@@ -139,6 +139,45 @@ Each `[[auth.tokens]]` table (`loop token create` prints one):
 
 Tokens are reloaded on SIGHUP and `POST /v1/admin/reload`.
 
+## [webhooks]
+
+Webhook deliveries (docs/webhooks.md). Changes need a restart.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `retry_schedule` | `["0s", "5s", "5m", "30m", "2h", "5h", "10h", "10h"]` | Wait before each attempt. The first attempt is immediate, so the list starts with `"0s"`. Its length is the number of attempts; after the last one the event goes to the DLQ. Each wait gets ±20% jitter. A `Retry-After` from the receiver replaces the wait. |
+| `allow_private` | `false` | Allow private, loopback, link-local and other special addresses. This turns off SSRF protection. |
+| `allow_hosts` | `[]` | Host names or IPs exempt from the private-address check, e.g. `["10.0.0.5", "hooks.internal"]`. |
+| `https_only` | `false` | Refuse `http://` endpoints. |
+| `connect_timeout_ms` | `5000` | |
+| `timeout_ms` | `15000` | Whole request, including the response body. |
+| `max_response_bytes` | `65536` | Response bodies are read up to this size, then dropped. |
+| `per_host_concurrency` | `8` | Requests in flight per receiving host, across endpoints. |
+| `max_inflight` | `16` | Deliveries in flight per endpoint. |
+| `endpoints` | `[]` | Receivers, as `[[webhooks.endpoints]]` tables (below). |
+
+Each `[[webhooks.endpoints]]` table:
+
+| Key | Meaning |
+|---|---|
+| `name` | Unique; 1–64 characters of `A-Z a-z 0-9 - _`. Delivery uses the subscription `webhook/<name>`. |
+| `url` | `http://` or `https://`. Redirects are not followed. |
+| `filter` | `key`, `prefix*`, `*` or empty (everything). |
+| `secrets` | `whsec_<base64>` signing secrets (24–64 bytes). Every secret signs. To rotate, add the new one, update receivers, then drop the old one. `loop config show` and `/v1/admin/config` hide them. |
+
+## [[hooks]]
+
+Commands run for matching events (docs/webhooks.md). Each `[[hooks]]` table is one command; changes need a restart.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `name` | | Unique, like endpoint names. Delivery uses the subscription `hook/<name>`. |
+| `filter` | `""` | As for endpoints. |
+| `command` | | argv, e.g. `["/usr/local/bin/notify", "--quiet"]`. It runs without a shell. |
+| `timeout_secs` | `30` | After this the command's process group is killed and the run counts as failed. |
+| `max_concurrency` | `1` | Runs at once for this hook. |
+| `max_attempts` | `5` | Runs per event. Retries wait 1s, 5s, 30s, then 5m. After the last attempt the event goes to the DLQ. |
+
 ## [log]
 
 | Key | Default | Meaning |

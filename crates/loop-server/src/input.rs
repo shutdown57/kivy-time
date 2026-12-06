@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use loop_core::schedule::{CatchUp, Limits, ScheduleSpec};
 use loop_core::time::Nanos;
-use loop_core::{Key, Mode, Op, Value};
+use loop_core::{Filter, Key, Mode, Op, Value};
 
 /// `10s`, `1h 30m`, `7d` (jiff's friendly format).
 ///
@@ -34,6 +34,16 @@ pub fn mode(
         max_entries,
         max_age_ns,
     }))
+}
+
+/// A watch / subscription filter: `key`, `prefix*`, `*` or empty (everything).
+#[must_use]
+pub fn filter(s: &str) -> Filter {
+    match s.strip_suffix('*') {
+        Some(p) => Filter::Prefix(p.into()),
+        None if s.is_empty() => Filter::Prefix("".into()),
+        None => Filter::Key(Key::from(s)),
+    }
 }
 
 /// `one`, `all`, `skip`.
