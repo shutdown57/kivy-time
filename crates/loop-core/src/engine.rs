@@ -1,0 +1,784 @@
+//! In-memory engine: one writer per shard, lock-free readers.
+//!
+//! The writer owns a working [`Snapshot`] built on `imbl` persistent
+//! collections. After each batch it publishes a clone (O(1)) through
+//! `ArcSwap` and only then returns, so every reply follows the publish
+//! (read-your-writes). Readers `load()` a snapshot and never block the writer.
+
+use std::ops::Bound;
+use std::sync::Arc;
+
+use arc_swap::{ArcSwap, Guard};
+use imbl::shared_ptr::DefaultSharedPtr;
+use imbl::{GenericHashMap, OrdMap, OrdSet};
+
+use crate::entry::{
+    Check, Cond, Entries, Entry, EntryState, Key, KeyEntry, KeyId, Mode, Op, OpResult,
+};
+use crate::error::Error;
+use crate::time::{Nanos, TimeRange};
+use crate::value::Value;
+
+/// Persistent hash map with foldhash (randomly seeded per process).
+type FastMap<K, V> = GenericHashMap<K, V, foldhash::fast::RandomState, DefaultSharedPtr>;
+
+/// Position in the time index: `(time, key id, seq)`. Also the cursor for `range`.
+pub type TimeCursor = (Nanos, KeyId, u32);
+
+/// Input limits, checked before anything is allocated or changed.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub key_max_bytes: usize,
+    pub value_max_bytes: usize,
+    pub txn_max_ops: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            key_max_bytes: 1024,
+            value_max_bytes: 1 << 20,
+            txn_max_ops: 1000,
+        }
+    }
+}
+
+impl Limits {
+    fn check_key(&self, key: &str) -> Result<(), Error> {
+        if key.is_empty() {
+            return Err(Error::InvalidArgument("empty key".into()));
+        }
+        if key.len() > self.key_max_bytes {
+            return Err(Error::TooLarge(format!(
+                "key is {} bytes, limit {}",
+                key.len(),
+                self.key_max_bytes
+            )));
+        }
+        if key.chars().any(char::is_control) {
+            return Err(Error::InvalidArgument(
+                "keys may not contain control characters".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_value(&self, v: &Value) -> Result<(), Error> {
+        if v.size() > self.value_max_bytes {
+            return Err(Error::TooLarge(format!(
+                "value is {} bytes, limit {}",
+                v.size(),
+                self.value_max_bytes
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// One page of results; `next` is the cursor for the following page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Page<T, C> {
+    pub items: Vec<T>,
+    pub next: Option<C>,
+}
+
+impl<T, C> Page<T, C> {
+    /// `items` holds up to `limit + 1` results; the extra one means there is more.
+    fn from_extra(mut items: Vec<T>, limit: usize, cursor: impl Fn(&T) -> C) -> Self {
+        let next = if items.len() > limit {
+            items.truncate(limit);
+            items.last().map(&cursor)
+        } else {
+            None
+        };
+        Self { items, next }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct HistoryQuery {
+    pub range: Option<TimeRange>,
+    /// Continue after this `(time, seq)` (exclusive).
+    pub after: Option<(Nanos, u32)>,
+    pub limit: usize,
+    pub reverse: bool,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Stats {
+    pub rev: u64,
+    pub keys: usize,
+    pub entries: usize,
+    pub pending: usize,
+}
+
+/// A consistent, immutable view of one shard.
+#[derive(Clone, Debug, Default)]
+pub struct Snapshot {
+    rev: u64,
+    keys: FastMap<Key, Arc<KeyEntry>>,
+    /// Key order for prefix scans. Changes only when a key is created or
+    /// deleted, so updates never pay for it.
+    order: OrdSet<Key>,
+    ids: FastMap<KeyId, Key>,
+    idx: TimeIdx,
+    next_id: KeyId,
+}
+
+#[derive(Clone, Debug, Default)]
+struct TimeIdx {
+    by_time: OrdSet<TimeCursor>,
+    /// `Pending` entries only.
+    due: OrdSet<TimeCursor>,
+}
+
+impl TimeIdx {
+    fn add(&mut self, id: KeyId, e: &Entry) {
+        self.by_time.insert((e.time, id, e.seq));
+        if e.state == EntryState::Pending {
+            self.due.insert((e.time, id, e.seq));
+        }
+    }
+
+    fn remove(&mut self, id: KeyId, e: &Entry) {
+        self.by_time.remove(&(e.time, id, e.seq));
+        self.due.remove(&(e.time, id, e.seq));
+    }
+}
+
+impl Snapshot {
+    /// The shard revision: bumped once per changing op (once per txn).
+    #[must_use]
+    pub fn rev(&self) -> u64 {
+        self.rev
+    }
+
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<&KeyEntry> {
+        self.keys.get(key).map(|k| &**k)
+    }
+
+    #[must_use]
+    pub fn exists(&self, key: &str) -> bool {
+        self.keys.contains_key(key)
+    }
+
+    #[must_use]
+    pub fn stats(&self) -> Stats {
+        Stats {
+            rev: self.rev,
+            keys: self.keys.len(),
+            entries: self.idx.by_time.len(),
+            pending: self.idx.due.len(),
+        }
+    }
+
+    /// Entries of one key, in `(time, seq)` order (or reverse).
+    ///
+    /// # Errors
+    /// `NotFound` when the key does not exist.
+    pub fn history(&self, key: &str, q: &HistoryQuery) -> Result<Page<Entry, (Nanos, u32)>, Error> {
+        let ke = self
+            .get(key)
+            .ok_or_else(|| Error::NotFound(format!("key {key:?}")))?;
+        let in_range = |e: &&Entry| q.range.is_none_or(|r| r.contains(e.time));
+        let take = q.limit.saturating_add(1);
+        let items: Vec<Entry> = match (&ke.entries, q.reverse) {
+            (Entries::Single(e), _) => std::iter::once(e)
+                .filter(in_range)
+                .filter(|e| {
+                    q.after.is_none_or(|a| {
+                        if q.reverse {
+                            (e.time, e.seq) < a
+                        } else {
+                            (e.time, e.seq) > a
+                        }
+                    })
+                })
+                .take(take)
+                .cloned()
+                .collect(),
+            (Entries::History(m), false) => {
+                let lo = match (q.after, q.range) {
+                    (Some(a), _) => Bound::Excluded(a),
+                    (None, Some(r)) => Bound::Included((r.start, 0)),
+                    (None, None) => Bound::Unbounded,
+                };
+                m.range((lo, Bound::Unbounded))
+                    .map(|(_, e)| e)
+                    .take_while(|e| q.range.is_none_or(|r| e.time < r.end))
+                    .filter(in_range)
+                    .take(take)
+                    .cloned()
+                    .collect()
+            }
+            (Entries::History(m), true) => {
+                let hi = match (q.after, q.range) {
+                    (Some(a), _) => Bound::Excluded(a),
+                    (None, Some(r)) => Bound::Excluded((r.end, 0)),
+                    (None, None) => Bound::Unbounded,
+                };
+                m.range((Bound::Unbounded, hi))
+                    .rev()
+                    .map(|(_, e)| e)
+                    .take_while(|e| q.range.is_none_or(|r| e.time >= r.start))
+                    .filter(in_range)
+                    .take(take)
+                    .cloned()
+                    .collect()
+            }
+        };
+        Ok(Page::from_extra(items, q.limit, |e: &Entry| {
+            (e.time, e.seq)
+        }))
+    }
+
+    /// Every entry with a time in `range`, ordered by `(time, key id, seq)`.
+    #[must_use]
+    pub fn range(
+        &self,
+        range: TimeRange,
+        after: Option<TimeCursor>,
+        limit: usize,
+    ) -> Page<(Key, Entry), TimeCursor> {
+        let lo = after.map_or(Bound::Included((range.start, 0, 0)), Bound::Excluded);
+        let items = self
+            .idx
+            .by_time
+            .range((lo, Bound::Unbounded))
+            .take_while(|c| c.0 < range.end)
+            .filter(|c| c.0 >= range.start)
+            .take(limit.saturating_add(1))
+            .filter_map(|c| self.resolve(*c))
+            .collect();
+        Page::from_extra(items, limit, |(k, e): &(Key, Entry)| {
+            (e.time, self.keys[k].id, e.seq)
+        })
+    }
+
+    /// The first `n` pending entries by due time.
+    #[must_use]
+    pub fn next_due(&self, n: usize) -> Vec<(Key, Entry)> {
+        self.idx
+            .due
+            .iter()
+            .take(n)
+            .filter_map(|c| self.resolve(*c))
+            .collect()
+    }
+
+    /// Keys starting with `prefix`, in order, after `after` (exclusive).
+    #[must_use]
+    pub fn keys(&self, prefix: &str, after: Option<&str>, limit: usize) -> Page<Key, Key> {
+        let lo = match after {
+            Some(a) if a >= prefix => Bound::Excluded(a),
+            _ => Bound::Included(prefix),
+        };
+        let items = self
+            .order
+            .range::<_, str>((lo, Bound::Unbounded))
+            .take_while(|k| k.starts_with(prefix))
+            .take(limit.saturating_add(1))
+            .cloned()
+            .collect();
+        Page::from_extra(items, limit, Key::clone)
+    }
+
+    fn resolve(&self, (time, id, seq): TimeCursor) -> Option<(Key, Entry)> {
+        let key = self.ids.get(&id)?;
+        let e = self.keys.get(key)?.entry(time, seq)?;
+        Some((key.clone(), e.clone()))
+    }
+
+    /// Checks that every index agrees with the key map (tests).
+    ///
+    /// # Errors
+    /// A description of the first disagreement.
+    pub fn check_invariants(&self) -> Result<(), String> {
+        let (mut entries, mut pending) = (0, 0);
+        if self.ids.len() != self.keys.len() || self.order.len() != self.keys.len() {
+            return Err(format!(
+                "{} ids, {} ordered, {} keys",
+                self.ids.len(),
+                self.order.len(),
+                self.keys.len()
+            ));
+        }
+        for (k, ke) in &self.keys {
+            if self.ids.get(&ke.id) != Some(k) || !self.order.contains(k) {
+                return Err(format!("{k}: id {} does not map back", ke.id));
+            }
+            match (&ke.entries, ke.mode) {
+                (Entries::Single(_), Mode::Single) => {}
+                (Entries::History(m), Mode::History { max_entries, .. }) => {
+                    if m.is_empty() {
+                        return Err(format!("{k}: empty history"));
+                    }
+                    if max_entries.is_some_and(|max| m.len() as u64 > max) {
+                        return Err(format!("{k}: {} entries over max_entries", m.len()));
+                    }
+                    if m.iter().any(|((t, s), e)| (*t, *s) != (e.time, e.seq)) {
+                        return Err(format!("{k}: history map key does not match entry"));
+                    }
+                }
+                _ => return Err(format!("{k}: mode does not match entries")),
+            }
+            if !(ke.create_rev <= ke.mod_rev && ke.mod_rev <= self.rev && ke.version >= 1) {
+                return Err(format!(
+                    "{k}: bad revisions {}/{}/{}",
+                    ke.create_rev, ke.mod_rev, ke.version
+                ));
+            }
+            for e in ke.iter() {
+                let c = (e.time, ke.id, e.seq);
+                entries += 1;
+                if e.seq >= ke.next_seq {
+                    return Err(format!("{k}: seq {} >= next_seq {}", e.seq, ke.next_seq));
+                }
+                if !self.idx.by_time.contains(&c) {
+                    return Err(format!("{k}: entry {c:?} missing from by_time"));
+                }
+                let is_pending = e.state == EntryState::Pending;
+                pending += usize::from(is_pending);
+                if self.idx.due.contains(&c) != is_pending {
+                    return Err(format!(
+                        "{k}: entry {c:?} due index disagrees with state {:?}",
+                        e.state
+                    ));
+                }
+            }
+        }
+        if self.idx.by_time.len() != entries || self.idx.due.len() != pending {
+            return Err(format!(
+                "index sizes: by_time {} vs {entries} entries, due {} vs {pending} pending",
+                self.idx.by_time.len(),
+                self.idx.due.len()
+            ));
+        }
+        Ok(())
+    }
+
+    fn remove_key(&mut self, key: &str) -> bool {
+        let Some(ke) = self.keys.remove(key) else {
+            return false;
+        };
+        self.ids.remove(&ke.id);
+        self.order.remove(key);
+        for e in ke.iter() {
+            self.idx.remove(ke.id, e);
+        }
+        true
+    }
+}
+
+/// Cheap, cloneable read handle.
+#[derive(Clone, Debug)]
+pub struct Reader(Arc<ArcSwap<Snapshot>>);
+
+impl Reader {
+    /// For short point reads.
+    #[must_use]
+    pub fn load(&self) -> Guard<Arc<Snapshot>> {
+        self.0.load()
+    }
+
+    /// For scans, pagination and anything held for long.
+    #[must_use]
+    pub fn load_full(&self) -> Arc<Snapshot> {
+        self.0.load_full()
+    }
+}
+
+/// The writer side. Not `Sync` by design: one thread applies batches.
+#[derive(Debug)]
+pub struct MemoryEngine {
+    snap: Snapshot,
+    published: Arc<ArcSwap<Snapshot>>,
+    limits: Limits,
+}
+
+impl MemoryEngine {
+    #[must_use]
+    pub fn new(limits: Limits) -> Self {
+        Self {
+            snap: Snapshot::default(),
+            published: Arc::new(ArcSwap::from_pointee(Snapshot::default())),
+            limits,
+        }
+    }
+
+    #[must_use]
+    pub fn reader(&self) -> Reader {
+        Reader(Arc::clone(&self.published))
+    }
+
+    /// The writer's current state (same as the last publish after `apply` returns).
+    #[must_use]
+    pub fn snapshot(&self) -> &Snapshot {
+        &self.snap
+    }
+
+    /// Applies `ops` in order (draining it, so the caller can reuse the
+    /// buffer), pushes one result per op, then publishes once.
+    pub fn apply(
+        &mut self,
+        ops: &mut Vec<Op>,
+        now: Nanos,
+        results: &mut Vec<Result<OpResult, Error>>,
+    ) {
+        let before = self.snap.rev;
+        for op in ops.drain(..) {
+            let r = self.apply_one(op, now);
+            results.push(r);
+        }
+        if self.snap.rev != before {
+            self.published.store(Arc::new(self.snap.clone()));
+        }
+    }
+
+    fn apply_one(&mut self, op: Op, now: Nanos) -> Result<OpResult, Error> {
+        match op {
+            Op::Txn { conds, ops } => self.txn(conds, ops, now),
+            op => {
+                let rev = self.snap.rev + 1;
+                let (r, changed) = write(&mut self.snap, &self.limits, op, now, rev)?;
+                if changed {
+                    self.snap.rev = rev;
+                }
+                Ok(r)
+            }
+        }
+    }
+
+    fn txn(&mut self, conds: Vec<Cond>, ops: Vec<Op>, now: Nanos) -> Result<OpResult, Error> {
+        if conds.len() + ops.len() > self.limits.txn_max_ops {
+            return Err(Error::TooLarge(format!(
+                "txn has {} parts, limit {}",
+                conds.len() + ops.len(),
+                self.limits.txn_max_ops
+            )));
+        }
+        if ops
+            .iter()
+            .any(|o| matches!(o, Op::Txn { .. } | Op::RetentionSweep))
+        {
+            return Err(Error::InvalidArgument(
+                "a txn may not contain a txn or a retention sweep".into(),
+            ));
+        }
+        for c in &conds {
+            let cur = self.snap.get(&c.key);
+            let ok = match &c.check {
+                Check::ModRev(r) => cur.map_or(0, |k| k.mod_rev) == *r,
+                Check::Value(v) => cur.is_some_and(|k| k.latest().value == *v),
+            };
+            if !ok {
+                return Err(Error::Conflict(format!(
+                    "txn condition failed on key {:?}",
+                    c.key
+                )));
+            }
+        }
+        let backup = self.snap.clone(); // O(1): imbl shares structure
+        let rev = self.snap.rev + 1;
+        let mut changed = false;
+        let mut results = Vec::with_capacity(ops.len());
+        for op in ops {
+            match write(&mut self.snap, &self.limits, op, now, rev) {
+                Ok((r, c)) => {
+                    changed |= c;
+                    results.push(r);
+                }
+                Err(e) => {
+                    self.snap = backup;
+                    return Err(e);
+                }
+            }
+        }
+        if changed {
+            self.snap.rev = rev;
+        }
+        Ok(OpResult::Txn {
+            rev: self.snap.rev,
+            results,
+        })
+    }
+}
+
+/// Applies one non-txn op under `rev`. Returns the result and whether anything
+/// changed. Validates everything before the first change.
+fn write(
+    s: &mut Snapshot,
+    lim: &Limits,
+    op: Op,
+    now: Nanos,
+    rev: u64,
+) -> Result<(OpResult, bool), Error> {
+    match op {
+        Op::Set {
+            key,
+            time,
+            value,
+            fire,
+            mode,
+        } => put(s, lim, key, time, value, fire, mode, false, now, rev),
+        Op::Append {
+            key,
+            time,
+            value,
+            fire,
+        } => put(s, lim, key, time, value, fire, None, true, now, rev),
+        Op::Del { key } => {
+            let existed = s.remove_key(&key);
+            Ok((
+                OpResult::Deleted {
+                    rev: if existed { rev } else { s.rev },
+                    existed,
+                },
+                existed,
+            ))
+        }
+        Op::DelEntry { key, time, seq } => del_entry(s, &key, time, seq, now, rev),
+        Op::RetentionSweep => sweep(s, now, rev),
+        Op::Txn { .. } => unreachable!("handled by MemoryEngine::txn"),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn put(
+    s: &mut Snapshot,
+    lim: &Limits,
+    key: Key,
+    time: Nanos,
+    value: Value,
+    fire: bool,
+    mode: Option<Mode>,
+    append: bool,
+    now: Nanos,
+    rev: u64,
+) -> Result<(OpResult, bool), Error> {
+    lim.check_key(&key)?;
+    lim.check_value(&value)?;
+    if let Some(Mode::History {
+        max_entries,
+        max_age_ns,
+    }) = mode
+    {
+        if max_entries == Some(0) {
+            return Err(Error::InvalidArgument(
+                "max_entries must be at least 1".into(),
+            ));
+        }
+        if max_age_ns.is_some_and(|a| a <= 0) {
+            return Err(Error::InvalidArgument("max_age must be positive".into()));
+        }
+    }
+    let state = if fire || time > now {
+        EntryState::Pending
+    } else {
+        EntryState::Silent
+    };
+
+    let Some(cur) = s.keys.get(&*key) else {
+        let id = s.next_id;
+        s.next_id += 1;
+        let mode = mode.unwrap_or(if append { Mode::HISTORY } else { Mode::Single });
+        let e = Entry {
+            time,
+            seq: 0,
+            value,
+            state,
+        };
+        s.idx.add(id, &e);
+        let entries = match mode {
+            Mode::Single => Entries::Single(e),
+            Mode::History { .. } => Entries::History(OrdMap::unit((time, 0), e)),
+        };
+        s.ids.insert(id, key.clone());
+        s.order.insert(key.clone());
+        let ke = KeyEntry {
+            id,
+            mode,
+            entries,
+            next_seq: 1,
+            create_rev: rev,
+            mod_rev: rev,
+            version: 1,
+            created: now,
+            updated: now,
+        };
+        s.keys.insert(key, Arc::new(ke));
+        return Ok((OpResult::Put { rev, time, seq: 0 }, true));
+    };
+
+    // Validate on the shared entry before changing anything.
+    let target = match (cur.mode, mode) {
+        (Mode::Single, _) if append => {
+            return Err(Error::Conflict(format!(
+                "key {key:?} is single; append needs a history key"
+            )));
+        }
+        (Mode::History { .. }, Some(Mode::Single)) => {
+            return Err(Error::Conflict(format!(
+                "key {key:?} is history and cannot become single"
+            )));
+        }
+        (_, Some(m)) | (m, None) => m,
+    };
+    let seq = cur.next_seq;
+    let next_seq = seq
+        .checked_add(1)
+        .ok_or_else(|| Error::Conflict(format!("key {key:?}: too many writes (seq overflow)")))?;
+
+    // One traversal: copy-on-write the path and the entry in place.
+    let ke = Arc::make_mut(s.keys.get_mut(&*key).expect("checked above"));
+    ke.next_seq = next_seq;
+    if let (Entries::Single(e), Mode::History { .. }) = (&ke.entries, target) {
+        ke.entries = Entries::History(OrdMap::unit((e.time, e.seq), e.clone()));
+    }
+    ke.mode = target;
+    let e = Entry {
+        time,
+        seq,
+        value,
+        state,
+    };
+    s.idx.add(ke.id, &e);
+    match &mut ke.entries {
+        Entries::Single(old_e) => {
+            s.idx.remove(ke.id, old_e);
+            *old_e = e;
+        }
+        Entries::History(m) => {
+            m.insert((time, seq), e);
+        }
+    }
+    retention(&mut s.idx, ke, now, Some((time, seq)));
+    ke.mod_rev = rev;
+    ke.version += 1;
+    ke.updated = now;
+    Ok((OpResult::Put { rev, time, seq }, true))
+}
+
+/// Applies history retention; never removes `keep` (the entry just written).
+/// Returns how many entries were removed.
+fn retention(idx: &mut TimeIdx, ke: &mut KeyEntry, now: Nanos, keep: Option<(Nanos, u32)>) -> u64 {
+    let Mode::History {
+        max_entries,
+        max_age_ns,
+    } = ke.mode
+    else {
+        return 0;
+    };
+    let Entries::History(m) = &mut ke.entries else {
+        return 0;
+    };
+    let mut gone = Vec::new();
+    let cutoff = max_age_ns.map(|age| (Nanos(now.0.saturating_sub(age)), 0));
+    if let Some(c) = cutoff {
+        gone.extend(m.range(..c).map(|(k, _)| *k).filter(|k| Some(*k) != keep));
+    }
+    if let Some(max) = max_entries {
+        let max = usize::try_from(max).unwrap_or(usize::MAX);
+        let excess = (m.len() - gone.len()).saturating_sub(max);
+        // Everything below the cutoff is already gone (or is `keep`).
+        let rest = match cutoff {
+            Some(c) => m.range(c..),
+            None => m.range::<_, (Nanos, u32)>(..),
+        };
+        let more: Vec<_> = rest
+            .map(|(k, _)| *k)
+            .filter(|k| Some(*k) != keep)
+            .take(excess)
+            .collect();
+        gone.extend(more);
+    }
+    for k in &gone {
+        if let Some(e) = m.remove(k) {
+            idx.remove(ke.id, &e);
+        }
+    }
+    gone.len() as u64
+}
+
+/// True when a sweep at `now` would remove something from this key.
+fn has_expired(ke: &KeyEntry, now: Nanos) -> bool {
+    match (ke.mode, &ke.entries) {
+        (
+            Mode::History {
+                max_age_ns: Some(age),
+                ..
+            },
+            Entries::History(m),
+        ) => m
+            .get_min()
+            .is_some_and(|((t, _), _)| t.0 < now.0.saturating_sub(age)),
+        _ => false,
+    }
+}
+
+fn del_entry(
+    s: &mut Snapshot,
+    key: &str,
+    time: Nanos,
+    seq: u32,
+    now: Nanos,
+    rev: u64,
+) -> Result<(OpResult, bool), Error> {
+    let ke = s
+        .get(key)
+        .ok_or_else(|| Error::NotFound(format!("key {key:?}")))?;
+    if ke.entry(time, seq).is_none() {
+        return Err(Error::NotFound(format!(
+            "entry ({}, {seq}) of key {key:?}",
+            time.0
+        )));
+    }
+    if ke.len() == 1 {
+        s.remove_key(key);
+        return Ok((OpResult::Deleted { rev, existed: true }, true));
+    }
+    let ke = Arc::make_mut(s.keys.get_mut(key).expect("checked above"));
+    if let Entries::History(m) = &mut ke.entries
+        && let Some(e) = m.remove(&(time, seq))
+    {
+        s.idx.remove(ke.id, &e);
+    }
+    ke.mod_rev = rev;
+    ke.version += 1;
+    ke.updated = now;
+    Ok((OpResult::Deleted { rev, existed: true }, true))
+}
+
+/// ponytail: scans every key each sweep (O(keys)); keep a set of keys with
+/// `max_age` if sweeps show up in profiles.
+fn sweep(s: &mut Snapshot, now: Nanos, rev: u64) -> Result<(OpResult, bool), Error> {
+    let expired: Vec<Key> = s
+        .keys
+        .iter()
+        .filter(|(_, ke)| has_expired(ke, now))
+        .map(|(k, _)| k.clone())
+        .collect();
+    let mut removed = 0;
+    for key in expired {
+        let ke = Arc::make_mut(s.keys.get_mut(&key).expect("collected above"));
+        removed += retention(&mut s.idx, ke, now, None);
+        if ke.is_empty() {
+            let id = ke.id;
+            s.keys.remove(&key);
+            s.ids.remove(&id);
+            s.order.remove(&key);
+        } else {
+            ke.mod_rev = rev;
+            ke.version += 1;
+            ke.updated = now;
+        }
+    }
+    Ok((
+        OpResult::Swept {
+            rev: if removed > 0 { rev } else { s.rev },
+            removed,
+        },
+        removed > 0,
+    ))
+}

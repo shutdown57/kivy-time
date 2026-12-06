@@ -364,6 +364,20 @@ Each phase lists **Tasks** and **Done when**. Write the tests first, then the co
 - `KeyId` interning, cold fields boxed, values shared through `Arc`
 - one snapshot publish per batch, reused batch vectors
 
+**Built in P3 (rev 3), and how it differs from the text above:**
+- `keys` is an `imbl` hash map (foldhash, random seed). A separate `OrdSet<Key>` serves `keys(prefix, after, limit)` and changes only when a key is created or deleted, so the key cursor is simply the last key. `ids` is a hash map too.
+- Updates edit the key in place (`get_mut` + `Arc::make_mut`), which takes one traversal.
+- There is no `Engine` trait yet, because there is only one engine. `MemoryEngine` + `Reader` + `Snapshot` are concrete, and the trait comes with fjall (P12).
+- Cas is a `Txn` with one `ModRev` condition (`Op::cas`), so there is one mechanism. A txn rolls back by restoring an O(1) snapshot clone.
+- Values in `max_age` retention are exact nanoseconds, not a `Span`.
+- Retention never removes the entry being written, and a key whose last entry goes is deleted.
+- loom is replaced by real-thread tests, because arc-swap isn't loom-instrumented: 16 readers check every index invariant during writes, and a cross-thread test checks read-your-writes.
+- Measured numbers are in docs/benchmarks.md:
+  - `get` takes 228 ns at 1M keys
+  - one writer does 329K worst-case random updates per second at shard size, so 16 shards give at most about 5.3M/s; confirm in P5
+  - memory is about 450 B/entry
+  - `rpds` was not compared
+
 **Done when:**
 - unit tests per op × mode
 - proptest state-machine test against a `BTreeMap` model
@@ -998,4 +1012,4 @@ Severity: C = critical, I = important. Each line lists the change and the findin
 - I: no direct tokio-tungstenite dependency (version clash with axum); single rustls crypto provider
 - I: cargo-audit dropped (deny covers it); nextest + doctests; cargo-shear; typos; gungraun for CI benches
 
-**Still to verify during implementation:** the final adopted BIPM CGPM-2026 Resolution 5 text (press coverage and the draft confirmed it in P2; re-check before v1.0); exact `imbl` vs `rpds` memory and speed numbers (P3 bench); fjall `KvSeparationOptions` behaviour under our workload (P12).
+**Still to verify during implementation:** the final adopted BIPM CGPM-2026 Resolution 5 text (press coverage and the draft confirmed it in P2; re-check before v1.0); multi-shard write throughput vs the 2–5M/s target (P5; P3 measured 329K/s per writer at shard size); fjall `KvSeparationOptions` behaviour under our workload (P12).

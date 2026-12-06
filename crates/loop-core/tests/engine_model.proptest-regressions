@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 302751ecb0fac24e40ef986547f61fea74ca1c728341497ff4d0df4f615ee9df # shrinks to ops = [Set { key: "b", time: Nanos(0), value: Int(0), fire: false, mode: None }, Set { key: "b", time: Nanos(0), value: Int(0), fire: false, mode: Some(History { max_entries: Some(1), max_age_ns: None }) }]
