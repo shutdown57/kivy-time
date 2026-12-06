@@ -22,7 +22,10 @@ pub(crate) fn fsync_dir(dir: &Path) -> io::Result<()> {
 
 /// Writes `bytes` to `path` atomically: tmp file, fsync, rename, dir fsync.
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let dir = path.parent().expect("path has a parent");
+    let dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
     let tmp = path.with_extension("tmp");
     let mut f = OpenOptions::new()
         .write(true)
@@ -40,10 +43,14 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// Creates `dir` (and parents) and fsyncs every directory it created, plus
 /// the parent of the topmost one.
 pub(crate) fn create_dir_durable(dir: &Path) -> io::Result<()> {
-    if dir.is_dir() {
+    if dir.as_os_str().is_empty() || dir.is_dir() {
         return Ok(());
     }
-    let parent = dir.parent().expect("not the root");
+    // "" is the parent of a one-component relative path: the current dir.
+    let parent = match dir.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
     create_dir_durable(parent)?;
     match fs::create_dir(dir) {
         Ok(()) => {}

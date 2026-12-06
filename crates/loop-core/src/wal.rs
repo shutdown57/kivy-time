@@ -265,8 +265,12 @@ pub(crate) fn create_segment(
 
 // ---------- durability state shared by writer, flusher and waiters ----------
 
-#[derive(Debug)]
+/// Called once a rev is durable, or with the error that stopped the shard.
+pub type OnDurable = Box<dyn FnOnce(Result<(), Error>) + Send>;
+
 struct Inner {
+    /// In rev order (one writer registers them).
+    waiters: std::collections::VecDeque<(u64, OnDurable)>,
     written_rev: u64,
     durable_rev: u64,
     written_bytes: u64,
@@ -275,6 +279,47 @@ struct Inner {
     file: Arc<File>,
     failed: Option<String>,
     shutdown: bool,
+}
+
+impl std::fmt::Debug for Inner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Inner")
+            .field("written_rev", &self.written_rev)
+            .field("durable_rev", &self.durable_rev)
+            .field("waiters", &self.waiters.len())
+            .field("failed", &self.failed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Inner {
+    /// Waiters that can be completed now (call them after unlocking).
+    fn ready(&mut self) -> Vec<(OnDurable, Result<(), Error>)> {
+        let mut out = Vec::new();
+        if let Some(why) = &self.failed {
+            for (_, cb) in self.waiters.drain(..) {
+                out.push((
+                    cb,
+                    Err(Error::Unavailable(format!("storage failed: {why}"))),
+                ));
+            }
+        }
+        while self
+            .waiters
+            .front()
+            .is_some_and(|(r, _)| *r <= self.durable_rev)
+        {
+            let (_, cb) = self.waiters.pop_front().expect("checked");
+            out.push((cb, Ok(())));
+        }
+        out
+    }
+}
+
+fn fire(ready: Vec<(OnDurable, Result<(), Error>)>) {
+    for (cb, r) in ready {
+        cb(r);
+    }
 }
 
 #[derive(Debug)]
@@ -309,6 +354,17 @@ impl Durability {
     #[must_use]
     pub fn failed(&self) -> Option<String> {
         self.0.lock().failed.clone()
+    }
+
+    /// Calls `cb` once `rev` is durable (right away if it already is), or
+    /// with `Unavailable` if storage fails first. `cb` runs on the flusher
+    /// thread: keep it short (send on a channel).
+    pub fn on_durable(&self, rev: u64, cb: OnDurable) {
+        let mut g = self.0.lock();
+        g.waiters.push_back((rev, cb));
+        let ready = g.ready();
+        drop(g);
+        fire(ready);
     }
 
     /// Blocks until `rev` is durable.
@@ -378,6 +434,7 @@ impl Wal {
         let file = Arc::new(file);
         let shared = Arc::new(Shared {
             m: Mutex::new(Inner {
+                waiters: std::collections::VecDeque::new(),
                 written_rev: rev,
                 durable_rev: rev,
                 written_bytes: 0,
@@ -439,8 +496,10 @@ impl Wal {
     fn fail(&self, why: String) {
         let mut g = self.shared.lock();
         g.failed.get_or_insert(why);
+        let ready = g.ready();
         drop(g);
         self.shared.done.notify_all();
+        fire(ready);
     }
 
     /// Switches to the next segment when the current one is full. The old
@@ -471,14 +530,16 @@ impl Wal {
         self.salt = salt;
         self.file = Arc::new(file);
         self.offset = HEADER_LEN as u64;
-        {
+        let ready = {
             let mut g = self.shared.lock();
             g.durable_rev = g.written_rev;
             g.durable_bytes = g.written_bytes;
             g.oldest_unsynced = None;
             g.file = self.file.clone();
-        }
+            g.ready()
+        };
         self.shared.done.notify_all();
+        fire(ready);
         self.prepare_next();
         Ok(())
     }
@@ -585,7 +646,9 @@ fn flusher(s: &Shared) {
                 g.failed = Some(format!("fdatasync: {e}"));
             }
         }
+        let ready = g.ready();
         drop(g);
         s.done.notify_all();
+        fire(ready);
     }
 }

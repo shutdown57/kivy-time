@@ -66,3 +66,50 @@ This is with single keys, `Pending` entries, `Int` values and 12-byte keys. The 
 Target: ≥ 1M records/s. Replay applies into the writer's private state with
 no publishing in between, so every update edits in place (no copy-on-write).
 The whole WAL is read into memory one segment at a time (64 MiB each).
+
+## P5: write throughput vs shards
+
+Machine: Intel i5-14400F (6 performance cores with hyperthreading + 4
+efficiency cores = 16 threads), SATA SSD, btrfs. Worst case: random updates
+to 1M keys, every entry pending.
+
+**The engine alone** (`cargo bench -p loop-core --bench engine_par`), N
+independent engines on N threads, no WAL:
+
+| Ops per publish | 1 thread | 4 threads | 16 threads |
+|---|---|---|---|
+| 1,024 | 0.12M/s | 0.60M/s | 1.36M/s |
+| 65,536 | 0.26M/s | 1.41M/s | 3.86M/s |
+
+Copy-on-write is the cost: after a publish, the first change to each tree node
+copies it. Random updates touch different nodes, so the copying is
+memory-bound and is shared only by ops in the same batch. Larger batches
+(more ops between publishes) help much more than more threads.
+
+**The full write path** (`cargo bench -p loop-core --bench shards`): 8 client
+threads, 512 ops per call, 2,048 calls in flight per client, `async`:
+
+| Shards | tmpfs | SSD (4M ops) | SSD (24M ops) |
+|---|---|---|---|
+| 1 | 0.56M/s | 0.46M/s | |
+| 2 | 1.08M/s | 0.65M/s | |
+| 4 | 1.96M/s | 1.31M/s | |
+| 8 | 2.28M/s | 0.76M/s | 1.29M/s |
+| 16 | 2.57M/s | 1.07M/s | 1.62M/s |
+
+On tmpfs, scaling is linear to 4 shards (as many as there are free
+performance cores next to the clients), then flattens as hyperthreads and
+efficiency cores take over.
+
+- Batches come from whatever is queued, so throughput depends on how much load
+  is waiting: with 32 calls in flight per client, 16 shards reach only 0.95M/s.
+  With 2,048, the writers take batches of tens of thousands of ops.
+- Short SSD runs are noisy: opening 16 shards zero-fills two 64 MiB segments
+  each (2 GiB) in the background while the benchmark runs.
+- On disk, zero-filling new segments doubles the bytes written. Recycling old
+  segments (the plan's alternative) would remove that; it needs recovery to
+  treat stale bytes after the last valid frame as the end of the log.
+- `group` mode measured 0.2M/s (1 shard) to 1.41M/s (8 shards) in the short runs.
+
+The 2–5M/s target is reached on tmpfs at 16 shards with deep queues; on this
+SSD the steady state is 1.6M/s.

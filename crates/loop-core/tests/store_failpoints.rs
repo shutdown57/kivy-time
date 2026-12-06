@@ -118,5 +118,23 @@ fn storage_failures() {
     assert!(snap.get("k1").is_some() && snap.get("k3").is_some());
     assert!(snap.get("k2").is_none() && snap.get("k5").is_none());
     assert!(snap.get("k1199").is_some() && snap.get("k2000").is_some());
+
+    // A crash in the middle of the reshard swap: the next open rolls forward.
+    let d = tempfile::tempdir().unwrap();
+    {
+        let (db, _) = loop_core::Db::open(d.path(), 2, &loop_core::DbConfig::default()).unwrap();
+        let ops: Vec<Op> = (0..100).map(set).collect();
+        let _ = db.submit_blocking(ops, loop_core::DurabilityMode::Group);
+    }
+    fail::cfg("reshard-swap", "return").unwrap();
+    assert!(loop_core::reshard(d.path(), 3, &StoreConfig::default()).is_err());
+    fail::remove("reshard-swap");
+    assert!(
+        !d.path().join("shard-0").exists(),
+        "old shards moved out, new not yet in"
+    );
+    let (db, _) = loop_core::Db::open(d.path(), 0, &loop_core::DbConfig::default()).unwrap();
+    assert_eq!(db.shards(), 3);
+    assert_eq!(db.view().stats().keys, 100);
     scenario.teardown();
 }

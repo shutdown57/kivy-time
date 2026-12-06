@@ -150,3 +150,34 @@ fn admin_verify() {
     assert_eq!(o.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&o.stdout).contains("ERROR shard 0: segment 1 offset 32"));
 }
+
+#[test]
+fn admin_reshard() {
+    use std::sync::Arc;
+
+    use loop_core::time::Nanos;
+    use loop_core::{Db, DbConfig, DurabilityMode, Op, Value};
+
+    let d = tempfile::tempdir().unwrap();
+    {
+        let (db, _) = Db::open(d.path(), 2, &DbConfig::default()).unwrap();
+        let ops: Vec<Op> = (0..300)
+            .map(|i| Op::Set {
+                key: Arc::from(format!("k{i}")),
+                time: Nanos(i),
+                value: Value::Int(i),
+                fire: false,
+                mode: None,
+            })
+            .collect();
+        assert!(
+            db.submit_blocking(ops, DurabilityMode::Group)
+                .iter()
+                .all(Result::is_ok)
+        );
+    }
+    let dir = d.path().to_str().unwrap();
+    let out = ok(&["admin", "reshard", "--shards", "3", "--data-dir", dir]);
+    assert!(out.contains("300 keys moved from 2 to 3 shards"), "{out}");
+    assert!(ok(&["admin", "verify", "--data-dir", dir]).contains("shard 2:"));
+}

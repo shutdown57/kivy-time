@@ -154,7 +154,11 @@ pub(crate) fn load(path: &Path, shard: u16) -> Result<Snapshot, String> {
 /// Snapshot files in `dir`, newest first, as `(rev, path)`.
 pub(crate) fn list(dir: &Path) -> io::Result<Vec<(u64, PathBuf)>> {
     let mut v = Vec::new();
-    for e in fs::read_dir(dir)? {
+    let rd = match fs::read_dir(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(v),
+        r => r?,
+    };
+    for e in rd {
         let p = e?.path();
         if p.extension().is_some_and(|x| x == "snap")
             && let Some(rev) = p

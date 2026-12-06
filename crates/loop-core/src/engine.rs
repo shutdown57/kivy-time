@@ -24,6 +24,13 @@ type FastMap<K, V> = GenericHashMap<K, V, foldhash::fast::RandomState, DefaultSh
 
 /// Position in the time index: `(time, key id, seq)`. Also the cursor for `range`.
 pub type TimeCursor = (Nanos, KeyId, u32);
+/// Position in a time-ordered listing: the last returned `(time, key, seq)`.
+/// Independent of shards and key ids, so it stays valid across shards.
+pub type RangeCursor = (Nanos, Key, u32);
+
+pub(crate) fn range_cursor((k, e): &(Key, Entry)) -> RangeCursor {
+    (e.time, k.clone(), e.seq)
+}
 
 /// Input limits, checked before anything is allocated or changed.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -90,7 +97,7 @@ pub struct Page<T, C> {
 
 impl<T, C> Page<T, C> {
     /// `items` holds up to `limit + 1` results; the extra one means there is more.
-    fn from_extra(mut items: Vec<T>, limit: usize, cursor: impl Fn(&T) -> C) -> Self {
+    pub(crate) fn from_extra(mut items: Vec<T>, limit: usize, cursor: impl Fn(&T) -> C) -> Self {
         let next = if items.len() > limit {
             items.truncate(limit);
             items.last().map(&cursor)
@@ -110,7 +117,7 @@ pub struct HistoryQuery {
     pub reverse: bool,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
     pub rev: u64,
     pub keys: usize,
@@ -244,33 +251,73 @@ impl Snapshot {
     pub fn range(
         &self,
         range: TimeRange,
-        after: Option<TimeCursor>,
+        after: Option<RangeCursor>,
         limit: usize,
-    ) -> Page<(Key, Entry), TimeCursor> {
-        let lo = after.map_or(Bound::Included((range.start, 0, 0)), Bound::Excluded);
-        let items = self
-            .idx
-            .by_time
-            .range((lo, Bound::Unbounded))
-            .take_while(|c| c.0 < range.end)
-            .filter(|c| c.0 >= range.start)
-            .take(limit.saturating_add(1))
-            .filter_map(|c| self.resolve(*c))
-            .collect();
-        Page::from_extra(items, limit, |(k, e): &(Key, Entry)| {
-            (e.time, self.keys[k].id, e.seq)
-        })
+    ) -> Page<(Key, Entry), RangeCursor> {
+        let items = self.range_raw(range, after.as_ref(), limit.saturating_add(1));
+        Page::from_extra(items, limit, range_cursor)
+    }
+
+    /// Up to `n` entries in `range` after `after`, in `(time, key, seq)`
+    /// order: the order is the same on every shard, so pages merge.
+    /// ponytail: entries that share one timestamp are gathered and sorted by
+    /// key (the index orders them by key id), O(entries at that time) per page.
+    pub(crate) fn range_raw(
+        &self,
+        range: TimeRange,
+        after: Option<&RangeCursor>,
+        n: usize,
+    ) -> Vec<(Key, Entry)> {
+        self.ordered(&self.idx.by_time, range, after, n)
+    }
+
+    fn ordered(
+        &self,
+        idx: &OrdSet<TimeCursor>,
+        range: TimeRange,
+        after: Option<&RangeCursor>,
+        n: usize,
+    ) -> Vec<(Key, Entry)> {
+        let start = after.map_or(range.start, |c| c.0.max(range.start));
+        let mut out = Vec::new();
+        let mut group: Vec<(Key, Entry)> = Vec::new();
+        let flush = |group: &mut Vec<(Key, Entry)>, out: &mut Vec<(Key, Entry)>| {
+            group.sort_by(|a, b| (&a.0, a.1.seq).cmp(&(&b.0, b.1.seq)));
+            out.extend(
+                group
+                    .drain(..)
+                    .filter(|(k, e)| after.is_none_or(|c| (e.time, k, e.seq) > (c.0, &c.1, c.2))),
+            );
+        };
+        for &c in idx.range((start, 0, 0)..) {
+            if c.0 >= range.end {
+                break;
+            }
+            if group.first().is_some_and(|(_, e)| e.time != c.0) {
+                flush(&mut group, &mut out);
+                if out.len() >= n {
+                    break;
+                }
+            }
+            group.extend(self.resolve(c));
+        }
+        flush(&mut group, &mut out);
+        out.truncate(n);
+        out
     }
 
     /// The first `n` pending entries by due time.
     #[must_use]
     pub fn next_due(&self, n: usize) -> Vec<(Key, Entry)> {
-        self.idx
-            .due
-            .iter()
-            .take(n)
-            .filter_map(|c| self.resolve(*c))
-            .collect()
+        self.ordered(
+            &self.idx.due,
+            TimeRange {
+                start: Nanos(i64::MIN),
+                end: Nanos(i64::MAX),
+            },
+            None,
+            n,
+        )
     }
 
     /// Keys starting with `prefix`, in order, after `after` (exclusive).

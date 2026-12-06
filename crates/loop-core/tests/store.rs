@@ -375,3 +375,15 @@ fn recovery_speed() {
     let rate = n as f64 / el.as_secs_f64();
     println!("replayed {n} records in {el:?}: {rate:.0} records/s");
 }
+
+#[test]
+fn relative_data_dir() {
+    let t = tempfile::tempdir().unwrap();
+    let rel = PathBuf::from(format!("target-reltest-{}", std::process::id()));
+    let cwd = std::env::current_dir().unwrap();
+    std::env::set_current_dir(t.path()).unwrap();
+    let r = DataDir::open(&rel, 1).map(|_| ());
+    std::env::set_current_dir(cwd).unwrap();
+    r.unwrap();
+    assert!(t.path().join(rel).join("MANIFEST").exists());
+}

@@ -45,6 +45,17 @@ enum AdminCmd {
         #[command(flatten)]
         src: SourceArgs,
     },
+    /// Change the number of shards (offline; checks a checksum before swapping).
+    Reshard {
+        /// New shard count.
+        #[arg(long)]
+        shards: u16,
+        /// Data directory. Default: storage.data_dir from the config.
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        #[command(flatten)]
+        src: SourceArgs,
+    },
 }
 
 #[derive(Subcommand)]
@@ -132,17 +143,7 @@ fn run(cli: Cli, env: &Env) -> anyhow::Result<()> {
         Cmd::Admin {
             cmd: AdminCmd::Verify { data_dir, src },
         } => {
-            let dir = match data_dir {
-                Some(d) => d,
-                None => Config::load(&Sources {
-                    config_file: src.config.as_deref(),
-                    env,
-                    overrides: &src.set,
-                    skip_system_files: false,
-                })?
-                .data_dir()
-                .to_owned(),
-            };
+            let dir = data_dir_of(data_dir, &src, env)?;
             let lines = loop_core::verify_dir(&dir)?;
             for l in &lines {
                 println!("{l}");
@@ -153,6 +154,44 @@ fn run(cli: Cli, env: &Env) -> anyhow::Result<()> {
             println!("{}: ok", dir.display());
             Ok(())
         }
+        Cmd::Admin {
+            cmd:
+                AdminCmd::Reshard {
+                    shards,
+                    data_dir,
+                    src,
+                },
+        } => {
+            let cfg = load(&src, env)?;
+            let dir = data_dir.unwrap_or_else(|| cfg.data_dir().to_owned());
+            let store = loop_server::db::db_config(&cfg, loop_core::RecoveryMode::default()).store;
+            let r = loop_core::reshard(&dir, shards, &store)?;
+            println!(
+                "{}: {} keys moved from {} to {} shards (checksum {:016x})",
+                dir.display(),
+                r.keys,
+                r.from,
+                r.to,
+                r.checksum
+            );
+            Ok(())
+        }
+    }
+}
+
+fn load(src: &SourceArgs, env: &Env) -> anyhow::Result<Config> {
+    Ok(Config::load(&Sources {
+        config_file: src.config.as_deref(),
+        env,
+        overrides: &src.set,
+        skip_system_files: false,
+    })?)
+}
+
+fn data_dir_of(dir: Option<PathBuf>, src: &SourceArgs, env: &Env) -> anyhow::Result<PathBuf> {
+    match dir {
+        Some(d) => Ok(d),
+        None => Ok(load(src, env)?.data_dir().to_owned()),
     }
 }
 

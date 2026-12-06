@@ -71,8 +71,9 @@ impl Default for StoreConfig {
 
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
-    #[error("{what}: {source}")]
-    Io { what: String, source: io::Error },
+    // Not a `source`: the message already includes it.
+    #[error("{what}: {err}")]
+    Io { what: String, err: io::Error },
     #[error("{0}")]
     Manifest(String),
     #[error("corrupt data, refusing to start: {0}")]
@@ -81,7 +82,7 @@ pub enum OpenError {
 
 fn io_err(what: impl Into<String>) -> impl FnOnce(io::Error) -> OpenError {
     let what = what.into();
-    move |source| OpenError::Io { what, source }
+    move |err| OpenError::Io { what, err }
 }
 
 /// An open data directory: holds the `LOCK` while alive.
@@ -100,6 +101,7 @@ impl DataDir {
     pub fn open(path: &Path, shards: u16) -> Result<Self, OpenError> {
         fsutil::create_dir_durable(path).map_err(io_err(format!("creating {}", path.display())))?;
         let lock = fsutil::lock_dir(path).map_err(io_err(format!("locking {}", path.display())))?;
+        crate::reshard::finish(path).map_err(io_err("finishing an interrupted reshard"))?;
         let manifest = Manifest::open_or_create(path, shards).map_err(OpenError::Manifest)?;
         Ok(Self {
             path: path.to_owned(),
@@ -825,8 +827,11 @@ fn load_segments_readonly(
 
 /// `(seq, path)` of every WAL segment, in seq order.
 fn list_segments(dir: &Path) -> Result<Vec<(u64, PathBuf)>, OpenError> {
-    let mut v: Vec<(u64, PathBuf)> = fs::read_dir(dir)
-        .map_err(io_err("listing WAL"))?
+    let rd = match fs::read_dir(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        r => r.map_err(io_err("listing WAL"))?,
+    };
+    let mut v: Vec<(u64, PathBuf)> = rd
         .filter_map(Result::ok)
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "log"))

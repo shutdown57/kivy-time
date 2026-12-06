@@ -500,6 +500,17 @@ Rules around the write path:
 - write throughput scales close to linearly up to the core count
 - reshard checksum equality
 
+**Built in P5 (rev 3), and how it differs from the text above:**
+- Files: `router.rs` (hash-tag rule, `shard_for`), `shard.rs` (`Db`, writer threads, `View` with merged reads), `reshard.rs`. Server wiring: `loop-server/src/db.rs` maps `[storage]`, `[durability]` and `[limits]` to core settings.
+- Each writer is a `std::thread` fed by a bounded `tokio::sync::mpsc` (`blocking_recv_many`, up to 4,096 requests per batch). `Group`/`Sync` replies wait without blocking the writer: the reply is handed to the flusher (`Durability::on_durable`), which sends it after the covering fsync. `Db::submit` is async; `submit_blocking` is for tests and the CLI.
+- `range` and `next_due` now order by `(time, key, seq)` on every shard (entries that share a timestamp are sorted by key; a `ponytail:` note marks the cost). The cursor is the typed `(time, key, seq)`; base64 encoding is a frontend job (P8). The old key-id cursor is gone.
+- Merging is concat + sort (`ponytail:` note; a k-way merge if pages get big).
+- `storage.shards = 0` means: keep the directory's count, or the CPU count for a new one.
+- Reshard rolls forward: once `reshard.tmp/COMPLETE` exists, `DataDir::open` finishes an interrupted swap; before that it discards the staging dir. New shards start at the highest old revision.
+- `--wal-recovery` waits for the server binary (P8); `RecoveryMode` is wired through `loop_server::db::open`.
+- **Throughput** (docs/benchmarks.md): the "5.3M/s over 16 shards" estimate from P3 did not hold, because per-thread speed falls as more cores share memory bandwidth. What matters is ops per publish: the bare engine goes from 1.36M/s (1K-op batches) to 3.86M/s (64K-op batches) on 16 threads. With deep client queues the full path does 2.57M/s on tmpfs and 1.62M/s steady on this SATA SSD at 16 shards; it scales linearly to 4 shards. The disk gap is mostly segment zero-fill (twice the bytes written); segment recycling is the upgrade path.
+- Bug found and fixed: relative data-dir paths panicked in `create_dir_durable`.
+
 ### P6: Schedules and cron (`schedule/`)
 **Schedule types:**
 - `Schedule::{Every(SignedDuration), Calendar(Span, Tz), Weekdays(DaySet, Time, Tz), Cron(CronExpr, Tz)}`, each with `next_after(anchor, after)`
@@ -1030,4 +1041,4 @@ Severity: C = critical, I = important. Each line lists the change and the findin
 - I: no direct tokio-tungstenite dependency (version clash with axum); single rustls crypto provider
 - I: cargo-audit dropped (deny covers it); nextest + doctests; cargo-shear; typos; gungraun for CI benches
 
-**Still to verify during implementation:** the final adopted BIPM CGPM-2026 Resolution 5 text (press coverage and the draft confirmed it in P2; re-check before v1.0); multi-shard write throughput vs the 2–5M/s target (P5; P3 measured 329K/s per writer at shard size); fjall `KvSeparationOptions` behaviour under our workload (P12); WAL power-loss behaviour under LazyFS (P4 left it untested: LazyFS is not installed).
+**Still to verify during implementation:** the final adopted BIPM CGPM-2026 Resolution 5 text (press coverage and the draft confirmed it in P2; re-check before v1.0); write throughput on disk: 1.6M/s steady at 16 shards on a SATA SSD, below the 2–5M/s target that tmpfs reaches (P5); segment recycling would halve the bytes written; fjall `KvSeparationOptions` behaviour under our workload (P12); WAL power-loss behaviour under LazyFS (P4 left it untested: LazyFS is not installed).

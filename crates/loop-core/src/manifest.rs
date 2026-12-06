@@ -33,7 +33,8 @@ pub struct Manifest {
 }
 
 impl Manifest {
-    /// Reads `MANIFEST`, or creates it for a new directory.
+    /// Reads `MANIFEST`, or creates it for a new directory. `shards = 0`
+    /// means: whatever the directory has, or the CPU count for a new one.
     ///
     /// # Errors
     /// A message for: unreadable/invalid file, unknown incompatible or
@@ -42,6 +43,11 @@ impl Manifest {
         let path = dir.join("MANIFEST");
         let version = env!("CARGO_PKG_VERSION").to_owned();
         if !path.exists() {
+            let shards = if shards == 0 {
+                default_shards()
+            } else {
+                shards
+            };
             let m = Self {
                 format_version: FORMAT_VERSION,
                 compat: vec![],
@@ -82,7 +88,7 @@ impl Manifest {
                 m.format_version, m.last_writer_version
             ));
         }
-        if m.shards != shards {
+        if shards != 0 && m.shards != shards {
             return Err(format!(
                 "data directory has {} shards but {shards} were configured; run `loop admin reshard --shards {shards}` or set storage.shards = {}",
                 m.shards, m.shards
@@ -95,9 +101,13 @@ impl Manifest {
         Ok(m)
     }
 
-    fn save(&self, dir: &Path) -> Result<(), String> {
+    pub(crate) fn save(&self, dir: &Path) -> Result<(), String> {
         let text = serde_json::to_string_pretty(self).expect("manifest serializes");
         fsutil::atomic_write(&dir.join("MANIFEST"), text.as_bytes())
             .map_err(|e| format!("writing MANIFEST: {e}"))
     }
+}
+
+fn default_shards() -> u16 {
+    std::thread::available_parallelism().map_or(1, |n| u16::try_from(n.get()).unwrap_or(u16::MAX))
 }
