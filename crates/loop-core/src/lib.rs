@@ -17,6 +17,7 @@ pub mod store;
 pub mod subs;
 pub mod time;
 pub mod value;
+pub mod vlog;
 pub mod wal;
 
 pub use engine::fjall::{FjallStore, FjallView};

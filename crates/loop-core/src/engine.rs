@@ -609,6 +609,38 @@ fn remove_key<K: KeyTable, I: IdxTable>(s: &mut State<K, I>, key: &str) -> bool 
     true
 }
 
+/// The entry with its value-log pointer read (`VRef::load`).
+pub(crate) fn resolved(e: Entry) -> Entry {
+    match &e.value {
+        Value::Ref(r) => Entry {
+            value: r.load(),
+            ..e
+        },
+        _ => e,
+    }
+}
+
+fn resolved_all(v: Vec<(Key, Entry)>) -> Vec<(Key, Entry)> {
+    v.into_iter().map(|(k, e)| (k, resolved(e))).collect()
+}
+
+/// The key with every value-log pointer read; shared when there are none.
+/// ponytail: reads every moved entry of a history key (O(entries) preads,
+/// cached); resolve only the latest if callers ever need just that.
+pub(crate) fn resolved_key(ke: &Arc<KeyEntry>) -> Arc<KeyEntry> {
+    if !ke.iter().any(|e| matches!(e.value, Value::Ref(_))) {
+        return ke.clone();
+    }
+    let mut k = (**ke).clone();
+    k.entries = match k.entries {
+        Entries::Single(e) => Entries::Single(resolved(e)),
+        Entries::History(m) => {
+            Entries::History(m.into_iter().map(|(p, e)| (p, resolved(e))).collect())
+        }
+    };
+    Arc::new(k)
+}
+
 /// A read view of one shard, whatever the engine.
 #[derive(Clone, Debug)]
 pub enum ShardView {
@@ -628,7 +660,7 @@ impl ShardView {
     #[must_use]
     pub fn get(&self, key: &str) -> Option<Arc<KeyEntry>> {
         match self {
-            Self::Mem(s) => s.keys.map.get(key).cloned(),
+            Self::Mem(s) => s.keys.map.get(key).map(resolved_key),
             Self::Fjall(v) => v.get(key),
         }
     }
@@ -645,7 +677,10 @@ impl ShardView {
     /// `NotFound` when the key does not exist.
     pub fn history(&self, key: &str, q: &HistoryQuery) -> Result<Page<Entry, (Nanos, u32)>, Error> {
         match self {
-            Self::Mem(s) => s.history(key, q),
+            Self::Mem(s) => s.history(key, q).map(|mut p| {
+                p.items = p.items.into_iter().map(resolved).collect();
+                p
+            }),
             Self::Fjall(v) => v.history(key, q),
         }
     }
@@ -657,7 +692,7 @@ impl ShardView {
         n: usize,
     ) -> Vec<(Key, Entry)> {
         match self {
-            Self::Mem(s) => s.range_raw(range, after, n),
+            Self::Mem(s) => resolved_all(s.range_raw(range, after, n)),
             Self::Fjall(v) => v.range_raw(range, after, n),
         }
     }
@@ -665,7 +700,7 @@ impl ShardView {
     #[must_use]
     pub fn next_due(&self, n: usize) -> Vec<(Key, Entry)> {
         match self {
-            Self::Mem(s) => s.next_due(n),
+            Self::Mem(s) => resolved_all(s.next_due(n)),
             Self::Fjall(v) => v.next_due(n),
         }
     }
@@ -811,6 +846,14 @@ impl MemoryEngine {
                 enc.rollback(mark);
             }
             results.push(r);
+        }
+    }
+
+    /// Entries moved to the value log by a snapshot job now hold pointers
+    /// (same content: no rev, nothing logged).
+    pub(crate) fn swap_values(&mut self, moves: &[crate::vlog::Move]) {
+        if crate::vlog::swap(&mut self.snap, moves) > 0 {
+            self.publish();
         }
     }
 
@@ -1340,7 +1383,8 @@ fn fire<K: KeyTable, I: IdxTable>(
         let ke = s.keys.get_mut(&key).expect("checked");
         let id = ke.id;
         s.idx.remove_due((time, id, seq));
-        let value = ke.entry(time, seq).expect("checked").value.clone();
+        let raw = ke.entry(time, seq).expect("checked").value.clone();
+        let value = raw.resolved().into_owned();
         let sched = ke.sched.clone().filter(|r| r.next == (time, seq));
         // What fires now, how many were missed, and the next due time.
         let (fires, missed, next) = match &sched {
@@ -1389,7 +1433,7 @@ fn fire<K: KeyTable, I: IdxTable>(
             {
                 ke.next_seq = nseq + 1;
                 let v = match ke.entries {
-                    Entries::Single(_) => value.clone(),
+                    Entries::Single(_) => raw.clone(),
                     Entries::History(_) => r.template.clone(),
                 };
                 let e = Entry {

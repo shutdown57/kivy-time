@@ -38,6 +38,7 @@ pub fn db_config(cfg: &Config, recovery: RecoveryMode) -> DbConfig {
                 event_max: usize::try_from(cfg.events.replay_max_events).unwrap_or(usize::MAX),
             },
             recovery,
+            vlog_threshold: usize::try_from(s.vlog_threshold_bytes).unwrap_or(usize::MAX),
             engine: match s.engine {
                 config::Engine::Memory => loop_core::Engine::Memory,
                 config::Engine::Fjall => loop_core::Engine::Fjall,

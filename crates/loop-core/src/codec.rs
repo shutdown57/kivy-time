@@ -102,6 +102,14 @@ pub fn put_value(b: &mut Vec<u8>, v: &Value) {
             put_u8(b, 6);
             put_bytes(b, x);
         }
+        Value::Ref(r) => {
+            put_u8(b, 7);
+            put_u64(b, r.loc.seg);
+            put_u64(b, r.loc.off);
+            put_u32(b, r.loc.len);
+            put_u32(b, r.loc.crc);
+            put_u8(b, r.loc.kind);
+        }
     }
 }
 
@@ -393,11 +401,23 @@ pub fn put_key_entry(b: &mut Vec<u8>, key: &str, ke: &KeyEntry) {
 pub struct Dec<'a> {
     buf: &'a [u8],
     pos: usize,
+    vlog: Option<Arc<crate::vlog::Vlog>>,
 }
 
 impl<'a> Dec<'a> {
     pub fn new(buf: &'a [u8]) -> Self {
-        Self { buf, pos: 0 }
+        Self {
+            buf,
+            pos: 0,
+            vlog: None,
+        }
+    }
+
+    /// Value-log pointers (snapshot files) need the shard's log.
+    #[must_use]
+    pub(crate) fn with_vlog(mut self, vlog: Option<Arc<crate::vlog::Vlog>>) -> Self {
+        self.vlog = vlog;
+        self
     }
 
     pub fn err<T>(&self, what: &'static str) -> Result<T, DecodeError> {
@@ -498,6 +518,19 @@ impl<'a> Dec<'a> {
                 Value::Json(Arc::from(raw))
             }
             6 => Value::Bytes(Arc::from(self.bytes()?)),
+            7 => {
+                let loc = crate::vlog::Loc {
+                    seg: self.u64()?,
+                    off: self.u64()?,
+                    len: self.u32()?,
+                    crc: self.u32()?,
+                    kind: self.u8()?,
+                };
+                let Some(vlog) = self.vlog.clone() else {
+                    return self.err("value-log pointer without a value log");
+                };
+                Value::Ref(Arc::new(crate::vlog::VRef { vlog, loc }))
+            }
             _ => return self.err("bad value tag"),
         })
     }

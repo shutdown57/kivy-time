@@ -31,10 +31,15 @@ fn op(i: u64) -> Op {
             value: Value::Int(i),
             fire: true,
         },
+        // Half the sets are large: the `vlog` modes move them out of RAM.
         _ => Op::Set {
             key: Arc::from(format!("k{}", i % 101)),
             time: Nanos(i * 10),
-            value: Value::Int(i),
+            value: if i % 2 == 0 {
+                Value::Int(i)
+            } else {
+                Value::str(&format!("{i:0>300}"))
+            },
             fire: true,
             mode: None,
         },
@@ -45,11 +50,17 @@ fn ops(from: u64, to: u64) -> Vec<Op> {
     (from..to).map(op).collect()
 }
 
-fn cfg() -> StoreConfig {
-    // Small segments and frequent snapshots: crashes land in rotation and retention too.
+fn cfg(mode: &str) -> StoreConfig {
+    // Small segments and frequent snapshots: crashes land in rotation and
+    // retention too (and in value-log moves and GC for `vlog` modes).
     StoreConfig {
         segment_bytes: 32 << 10,
         snapshot_wal_bytes: 48 << 10,
+        vlog_threshold: if mode.starts_with("vlog") {
+            64
+        } else {
+            usize::MAX
+        },
         ..StoreConfig::default()
     }
 }
@@ -72,12 +83,13 @@ enum Shard {
 impl Shard {
     fn open(
         dir: &std::path::Path,
-        engine: Engine,
+        mode: &str,
     ) -> Result<(Self, RecoveryReport), loop_core::OpenError> {
+        let engine = engine_of(mode);
         let dd = DataDir::open_engine(dir, 1, engine)?;
         Ok(match engine {
             Engine::Memory => {
-                let (s, r) = Store::open(&dd, 0, cfg())?;
+                let (s, r) = Store::open(&dd, 0, cfg(mode))?;
                 (Self::Mem(s, dd), r)
             }
             Engine::Fjall => {
@@ -126,7 +138,7 @@ fn crash_child() {
     ) else {
         return;
     };
-    let (mut s, r) = Shard::open(dir.as_ref(), engine_of(&mode)).unwrap();
+    let (mut s, r) = Shard::open(dir.as_ref(), &mode).unwrap();
     let mut out = std::io::stdout().lock();
     writeln!(out, "ready").unwrap();
     out.flush().unwrap();
@@ -201,7 +213,7 @@ fn crash_runs(mode: &str) {
             last_acked = last_acked.max(a);
         }
 
-        let (s, r) = Shard::open(t.path(), engine_of(mode))
+        let (s, r) = Shard::open(t.path(), mode)
             .unwrap_or_else(|e| panic!("run {run}: recovery failed: {e}"));
         let rev = r.rev;
         eprintln!(
@@ -233,6 +245,16 @@ fn crash_group_mode() {
 #[test]
 fn crash_async_mode() {
     crash_runs("async");
+}
+
+#[test]
+fn crash_vlog_group_mode() {
+    crash_runs("vlog-group");
+}
+
+#[test]
+fn crash_vlog_async_mode() {
+    crash_runs("vlog-async");
 }
 
 #[test]

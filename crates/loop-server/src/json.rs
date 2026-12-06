@@ -94,6 +94,7 @@ pub fn value(v: &Value) -> J {
         Value::Bool(b) => J::from(*b),
         Value::Json(r) => serde_json::from_str(r.get()).unwrap_or(J::Null),
         Value::Bytes(b) => J::from(hex(b)),
+        Value::Ref(_) => value(&v.resolved()), // core resolves reads; just in case
     }
 }
 

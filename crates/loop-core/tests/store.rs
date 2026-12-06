@@ -163,7 +163,16 @@ fn snapshot_plus_wal_and_retention() {
         );
         write(&mut s, &ops[5000..], 50);
     }
-    let snaps = fs::read_dir(t.path().join("shard-0/snap")).unwrap().count();
+    let snaps = fs::read_dir(t.path().join("shard-0/snap"))
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|x| x == "snap")
+        })
+        .count();
     assert_eq!(snaps, 2, "keep 2 snapshots");
     let (_dd, s, r) = open(t.path(), cfg()).unwrap();
     assert_eq!(r.snapshot_rev, Some(5000));

@@ -12,6 +12,9 @@ happens when the disk misbehaves.
   quarantine/               bytes removed by recovery (never deleted automatically)
   shard-<i>/wal/<seq>.log   write-ahead log segments (64 MiB, zero-filled)
   shard-<i>/snap/<rev>.snap snapshots (2 kept)
+  shard-<i>/snap/<rev>.segs value-log segments that snapshot references
+  shard-<i>/vlog/<seg>.vlog value log: large values (memory engine)
+  fjall/                    the fjall engine's database (storage.engine = "fjall")
 ```
 
 ## Write path
@@ -106,6 +109,20 @@ set, loop logs a warning and continues.
 without changing anything. The server must be stopped (it takes `LOCK`).
 `WARN` lines are things the next start repairs (a torn tail); `ERROR` lines
 make it exit with status 1.
+
+## Value log
+
+With the memory engine, entry values of at least `storage.vlog_threshold_bytes` (4 KiB) leave RAM:
+
+- **Writing:** a large value is first written inside the WAL like any other, so one fsync covers it.
+- **Moving:** when a snapshot is written, large values move into a new segment `vlog/<seg>.vlog`, which is fsynced before the snapshot. The snapshot stores pointers `(segment, offset, length, crc32c)`. When the snapshot is done, the in-memory entries swap their value for the same pointer.
+- **Reading:** reads resolve pointers with `pread`, through a 64 MiB cache per shard. Reads and events always carry the value itself.
+  - A read that fails or fails its checksum stops that reader, or the shard's writer when an entry fires. The log is written once and fsynced, so that means a damaged disk.
+  - `get` on a history key reads all of its moved values. Read long histories page by page.
+- **Garbage collection:** in the same snapshot job, the live values of any segment less than half live are copied into the new segment.
+- **Deleting:** a segment is deleted when no retained snapshot lists it in its `.segs` file. Backups (P13) will pin segments the same way.
+
+Moving a value changes no revision and writes no WAL record. Recovery gives the same state: the snapshot's pointers plus the WAL's inline values. `loop admin reshard` inlines values.
 
 ## The fjall engine
 

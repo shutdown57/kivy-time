@@ -1023,6 +1023,29 @@ loop set|append|get|history|del|cas|exists|at|range|next|keys|defer|watch|ack|na
   - SIGKILL crash test in `fjall-group` and `fjall-async` modes. The child now signals ready, so kills land during writes.
 - **Not done in P12a:** LazyFS (not installed), the value log (P12b), io_uring (P12c).
 
+**Built in P12b (rev 3): value log** (`loop-core/src/vlog.rs`).
+- **`Value::Ref(Arc<VRef>)`:** the pointer carries its shard's `Arc<Vlog>`, so `.resolved()` works anywhere.
+  - Reads resolve it: memory `ShardView` get/history/range/next_due, `fire` (events get the value; the entry keeps the pointer), txn `Check::Value` (`PartialEq` resolves mixed pairs), reshard (inlines).
+  - The server's JSON mapping has a fallback arm.
+  - Codec tag 7 = pointer; `Dec::with_vlog` is needed to decode it (snapshot files only; WAL frames and the wire never carry pointers).
+- **Moves at snapshot time (WiscKey-style):**
+  - The job relocates on its own copy: inline entry values ≥ `vlog_threshold`, plus the live values of segments < 50% live (GC), all go into one new fsynced segment per job.
+  - It writes `snap/<rev>.segs` (only when non-empty), then the snapshot.
+  - The writer then **swaps** entries that still hold the moved representation (Arc identity, or the same `Loc`). No rev, no WAL record: a representation change.
+- **No GC writer op**, unlike the plan: the swap is unlogged, and recovery (snapshot pointers + WAL inline values) gives the same content.
+- **Deletion:** a segment is deleted when it is older than the job's cutoff and in no kept snapshot's `.segs`. Refs created after a snapshot's clone are copies of refs it already has, or point at newer segments.
+- **Cache:** LRU via `quick_cache` (64 MiB per shard, weighted by length).
+- **Defaults:** core default threshold `usize::MAX` (off); the server passes `storage.vlog_threshold_bytes` (4096).
+- **Read failures** (I/O or crc) panic the reader, or the writer when firing. Like failed fsyncs, never served as wrong data.
+- **Tests:**
+  - `tests/vlog.rs`: move + reopen + WAL inline; fire + txn compare against a pointer; GC copy-forward + deletion after retention + verify.
+  - Mutations caught: deleting referenced segments, no GC copy, no swap.
+  - Crash test `vlog-group` / `vlog-async` modes (half the sets are 300-byte strings, threshold 64): every acknowledged write and an exact prefix. Segments stay bounded (2–3) under constant rewrites.
+- **Ceilings:**
+  - `get` on a history key resolves every moved entry;
+  - each job makes a new segment (no appending);
+  - backups will need to pin `.segs` (P13).
+
 ### P13: Backup, restore, export/import, migration (`backup.rs`, `admin.rs`)
 **Backup:**
 - `loop admin backup <dir>` runs while the server is live (also via HTTP)

@@ -127,7 +127,11 @@ pub(crate) fn write(dir: &Path, shard: u16, s: &Snapshot) -> io::Result<PathBuf>
 }
 
 /// Reads and fully checks a snapshot file.
-pub(crate) fn load(path: &Path, shard: u16) -> Result<Snapshot, String> {
+pub(crate) fn load(
+    path: &Path,
+    shard: u16,
+    vlog: Option<&Arc<crate::vlog::Vlog>>,
+) -> Result<Snapshot, String> {
     let b = fs::read(path).map_err(|e| e.to_string())?;
     let h = FileHeader::decode(&b)?;
     if h.kind != KIND_SNAP || h.shard != shard {
@@ -159,7 +163,7 @@ pub(crate) fn load(path: &Path, shard: u16) -> Result<Snapshot, String> {
             return Err(format!("chunk at {at}: checksum mismatch"));
         }
         hash.update(payload);
-        let mut d = Dec::new(payload);
+        let mut d = Dec::new(payload).with_vlog(vlog.cloned());
         while !d.is_empty() {
             let bad = |e: codec::DecodeError| format!("chunk at {at}: {e}");
             match d.u8().map_err(bad)? {

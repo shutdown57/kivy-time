@@ -18,6 +18,10 @@ pub enum Value {
     /// JSON text, checked once when written.
     Json(Arc<RawValue>),
     Bytes(Arc<[u8]>),
+    /// A large string, JSON or bytes value in the shard's value log (memory
+    /// engine, after a snapshot). Reads resolve it before returning, so it
+    /// is only seen inside `loop-core` (and in raw `Snapshot`s).
+    Ref(Arc<crate::vlog::VRef>),
 }
 
 impl Value {
@@ -55,6 +59,16 @@ impl Value {
             Self::Str(s) => s.len(),
             Self::Json(j) => j.get().len(),
             Self::Bytes(b) => b.len(),
+            Self::Ref(r) => r.loc.len as usize,
+        }
+    }
+
+    /// The value with a value-log pointer read (see `VRef::load` on errors).
+    #[must_use]
+    pub fn resolved(&self) -> std::borrow::Cow<'_, Self> {
+        match self {
+            Self::Ref(r) => std::borrow::Cow::Owned(r.load()),
+            v => std::borrow::Cow::Borrowed(v),
         }
     }
 
@@ -68,6 +82,11 @@ impl Value {
             Self::Bool(_) => "bool",
             Self::Json(_) => "json",
             Self::Bytes(_) => "bytes",
+            Self::Ref(r) => match r.loc.kind {
+                1 => "string",
+                5 => "json",
+                _ => "bytes",
+            },
         }
     }
 }
@@ -83,6 +102,8 @@ impl PartialEq for Value {
             (Self::Bool(a), Self::Bool(b)) => a == b,
             (Self::Json(a), Self::Json(b)) => a.get() == b.get(),
             (Self::Bytes(a), Self::Bytes(b)) => a == b,
+            (Self::Ref(a), Self::Ref(b)) if a.loc == b.loc => true,
+            (Self::Ref(_), _) | (_, Self::Ref(_)) => *self.resolved() == *other.resolved(),
             _ => false,
         }
     }

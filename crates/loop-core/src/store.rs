@@ -16,6 +16,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,7 @@ use crate::entry::{Op, OpResult};
 use crate::error::Error;
 use crate::manifest::Manifest;
 use crate::time::Nanos;
+use crate::vlog::{self, Vlog};
 use crate::wal::{
     self, Bad, Durability, FileHeader, FlushLimits, FrameEncoder, HEADER_LEN, KIND_WAL, Wal,
 };
@@ -71,6 +73,9 @@ pub struct StoreConfig {
     pub limits: Limits,
     pub recovery: RecoveryMode,
     pub engine: Engine,
+    /// Memory engine: entry values this large or larger move to the value
+    /// log when a snapshot is written. `usize::MAX`: never.
+    pub vlog_threshold: usize,
 }
 
 impl Default for StoreConfig {
@@ -87,6 +92,7 @@ impl Default for StoreConfig {
             limits: Limits::default(),
             recovery: RecoveryMode::default(),
             engine: Engine::default(),
+            vlog_threshold: usize::MAX,
         }
     }
 }
@@ -160,6 +166,9 @@ pub struct RecoveryReport {
     pub dropped: Vec<String>,
 }
 
+/// A background snapshot: its rev and the values it moved to the value log.
+type SnapJob = JoinHandle<io::Result<(u64, Vec<vlog::Move>)>>;
+
 #[derive(Debug)]
 pub struct Store {
     engine: MemoryEngine,
@@ -169,7 +178,8 @@ pub struct Store {
     snap_dir: PathBuf,
     wal_dir: PathBuf,
     cfg: StoreConfig,
-    snap_job: Option<JoinHandle<io::Result<u64>>>,
+    snap_job: Option<SnapJob>,
+    vlog: Arc<Vlog>,
     last_snap: Instant,
     last_snap_rev: u64,
     wal_bytes_since_snap: u64,
@@ -232,11 +242,12 @@ impl Store {
             }
         }
 
+        let vlog = Vlog::open(&dir.join("vlog")).map_err(io_err("opening the value log"))?;
         let mut report = RecoveryReport::default();
         let mut snap = Snapshot::default();
         snap.set_shard(shard);
         for (rev, path) in snapshot::list(&snap_dir).map_err(io_err("listing snapshots"))? {
-            match snapshot::load(&path, shard) {
+            match snapshot::load(&path, shard, Some(&vlog)) {
                 Ok(s) => {
                     snap = s;
                     report.snapshot_rev = Some(rev);
@@ -424,6 +435,7 @@ impl Store {
             last_snap_rev: report.snapshot_rev.unwrap_or(0),
             cfg,
             snap_job: None,
+            vlog,
             wal_bytes_since_snap: 0,
         };
         if !report.dropped.is_empty() {
@@ -524,8 +536,9 @@ impl Store {
         }
     }
 
-    fn spawn_snapshot(&self) -> JoinHandle<io::Result<u64>> {
-        let snap = self.engine.snapshot().clone();
+    fn spawn_snapshot(&self) -> SnapJob {
+        let mut snap = self.engine.snapshot().clone();
+        let (vl, threshold) = (self.vlog.clone(), self.cfg.vlog_threshold);
         let (snap_dir, wal_dir, shard, keep) = (
             self.snap_dir.clone(),
             self.wal_dir.clone(),
@@ -536,9 +549,12 @@ impl Store {
         std::thread::Builder::new()
             .name(format!("loop-snap-{shard}"))
             .spawn(move || {
+                let moved = vlog::relocate(&mut snap, &vl, threshold)?;
+                vlog::write_segs(&snap_dir, snap.rev(), &moved.segs)?;
                 snapshot::write(&snap_dir, shard, &snap)?;
-                retain(&snap_dir, &wal_dir, keep, &first_revs)?;
-                Ok(snap.rev())
+                let kept = retain(&snap_dir, &wal_dir, keep, &first_revs)?;
+                vlog::retain(&snap_dir, &vl, &kept, moved.cutoff)?;
+                Ok((snap.rev(), moved.moves))
             })
             .expect("spawn snapshot thread")
     }
@@ -546,7 +562,8 @@ impl Store {
     fn finish_snapshot_job(&mut self) {
         if let Some(h) = self.snap_job.take() {
             match h.join().expect("snapshot thread panicked") {
-                Ok(rev) => {
+                Ok((rev, moves)) => {
+                    self.engine.swap_values(&moves);
                     self.last_snap_rev = rev;
                     tracing::info!(shard = self.shard, rev, "snapshot written");
                 }
@@ -562,7 +579,8 @@ impl Store {
     pub fn snapshot_now(&mut self) -> io::Result<u64> {
         self.finish_snapshot_job();
         let h = self.spawn_snapshot();
-        let rev = h.join().expect("snapshot thread panicked")?;
+        let (rev, moves) = h.join().expect("snapshot thread panicked")?;
+        self.engine.swap_values(&moves);
         self.last_snap_rev = rev;
         self.last_snap = Instant::now();
         self.wal_bytes_since_snap = 0;
@@ -690,8 +708,9 @@ fn retain(
     wal_dir: &Path,
     keep: usize,
     first_revs: &std::sync::Mutex<BTreeMap<u64, u64>>,
-) -> io::Result<()> {
+) -> io::Result<Vec<u64>> {
     let snaps = snapshot::list(snap_dir)?;
+    let kept: Vec<u64> = snaps.iter().take(keep.max(1)).map(|(r, _)| *r).collect();
     let mut changed = false;
     for (_, p) in snaps.iter().skip(keep.max(1)) {
         fs::remove_file(p)?;
@@ -701,7 +720,7 @@ fn retain(
         fsutil::fsync_dir(snap_dir)?;
     }
     let Some(&(oldest, _)) = snaps[..keep.max(1).min(snaps.len())].last() else {
-        return Ok(());
+        return Ok(kept);
     };
     let mut fr = first_revs
         .lock()
@@ -728,7 +747,7 @@ fn retain(
     if removed {
         fsutil::fsync_dir(wal_dir)?;
     }
-    Ok(())
+    Ok(kept)
 }
 
 /// Opens an existing data directory with the shard count from its MANIFEST
@@ -755,8 +774,9 @@ pub fn verify(dd: &DataDir) -> Result<Vec<String>, OpenError> {
     for shard in 0..dd.manifest.shards {
         let dir = dd.shard_dir(shard);
         let mut snap_rev = None;
+        let vl = Vlog::open(&dir.join("vlog")).map_err(io_err("opening the value log"))?;
         for (rev, path) in snapshot::list(&dir.join("snap")).map_err(io_err("listing snapshots"))? {
-            match snapshot::load(&path, shard) {
+            match snapshot::load(&path, shard, Some(&vl)) {
                 Ok(s) => {
                     out.push(format!(
                         "shard {shard}: snapshot rev {rev}: ok ({} keys)",

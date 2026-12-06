@@ -91,7 +91,8 @@ pub fn reshard(path: &Path, to: u16, cfg: &StoreConfig) -> Result<ReshardReport,
     for s in &old {
         for (k, ke) in s.parts().2 {
             let p = &mut parts[shard_for(k, to)];
-            let mut ke = ke.clone();
+            // Values in the old shard's value log are inlined.
+            let mut ke = (*crate::engine::resolved_key(&Arc::new(ke.clone()))).clone();
             ke.id = p.len() as u64;
             p.push((Arc::clone(k), ke));
         }
@@ -118,7 +119,7 @@ pub fn reshard(path: &Path, to: u16, cfg: &StoreConfig) -> Result<ReshardReport,
         fsutil::create_dir_durable(&dir).map_err(io_err("creating a staging shard"))?;
         let file = snapshot::write(&dir, i, &snap).map_err(io_err("writing a staging snapshot"))?;
         // Check what is on disk, not what is in memory.
-        let back = snapshot::load(&file, i).map_err(OpenError::Corrupt)?;
+        let back = snapshot::load(&file, i, None).map_err(OpenError::Corrupt)?;
         let (d, c) = digest(back.parts().2);
         got = got.wrapping_add(d);
         got_keys += c;
