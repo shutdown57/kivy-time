@@ -536,7 +536,15 @@ fn auth_scopes_and_rate_limits() {
     s.req("POST", "/v1/admin/backup", &a, Some(&body))
         .problem(400, "INVALID_ARGUMENT");
     assert_eq!(s.req("GET", "/v1/admin/info", &a, None).json()["shards"], 2);
-    assert_eq!(s.req("GET", "/v1/admin/stats", &a, None).json()["keys"], 2);
+    let st = s.req("GET", "/v1/admin/stats", &a, None).json();
+    assert_eq!(st["keys"], 2);
+    let sh = st["shards"].as_array().unwrap();
+    assert_eq!(sh.len(), 2);
+    assert_eq!(
+        sh.iter().map(|x| x["keys"].as_u64().unwrap()).sum::<u64>(),
+        2,
+        "{st}"
+    );
     let cfg = s.req("GET", "/v1/admin/config", &a, None);
     assert!(cfg.body.contains("[http]") && !cfg.body.contains(admin.trim_start_matches("Bearer ")));
     // Rate limit: 1/s, burst 1.

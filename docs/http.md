@@ -138,7 +138,7 @@ Managing a subscription needs `write` on its filter; consuming it needs `read`.
 |---|---|---|
 | `GET /v1/time/convert?t=&format=` | any | Parse and format a time |
 | `POST /v1/admin/{reload,flush,snapshot,compact}` | admin | `reload` = SIGHUP (log filter, tokens); `compact` = `snapshot` |
-| `GET /v1/admin/{stats,info,config,metrics}` | admin | `config` returns the effective TOML |
+| `GET /v1/admin/{stats,info,config,metrics}` | admin | `config` returns the effective TOML; `stats` has a `shards` list (rev, durable_rev, flush_lag_revs, keys, entries, pending, events) |
 | `POST /v1/admin/backup` `{"dir": "/abs/path"}` | admin | Backs up a consistent cut into a new server-side directory; returns `BACKUP.json`. An existing directory or a relative path → 400 |
 | `GET /health`, `/livez`, `/ready`, `/readyz` | none | `ready` returns 503 while shutting down |
 | `GET /metrics` | none (`metrics_public`) | Prometheus |

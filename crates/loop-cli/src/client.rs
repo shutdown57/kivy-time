@@ -862,6 +862,29 @@ pub enum AdminOnline {
     Flush,
     /// Write a snapshot of every shard now; old WAL segments are then removed.
     Snapshot,
+    /// Write every key's whole state to stdout, one JSON object per line.
+    Export {
+        /// Only keys with this prefix.
+        #[arg(long, default_value = "")]
+        prefix: String,
+        /// Only keys with an entry at or after this time (the whole key is written).
+        #[arg(long)]
+        from: Option<String>,
+        /// Only keys with an entry before this time (the whole key is written).
+        #[arg(long)]
+        to: Option<String>,
+    },
+    /// Load keys from `export` lines (replacing each key) or from CSV
+    /// `key,time[,value]` lines (each one a `set`).
+    Import {
+        /// File to read; `-` is stdin.
+        file: PathBuf,
+        #[arg(long, value_enum, default_value_t = ImportFormat::Jsonl)]
+        format: ImportFormat,
+        /// Ops per write.
+        #[arg(long, default_value_t = 500)]
+        batch: usize,
+    },
     /// Back up a consistent cut of every shard while the server runs.
     Backup {
         /// New directory, written by the server (relative paths are taken
@@ -872,6 +895,117 @@ pub enum AdminOnline {
     Stats,
     /// Server version, protocol limits and counts.
     Info,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum ImportFormat {
+    Jsonl,
+    Csv,
+}
+
+/// One import line as an op. CSV: `key,time[,value]`, the value taken as
+/// text up to the end of the line.
+///
+/// ponytail: no CSV quoting; keys can't contain commas. Use JSONL for those.
+fn import_op(cx: &Ctx, format: ImportFormat, line: &str) -> anyhow::Result<Op> {
+    match format {
+        ImportFormat::Jsonl => {
+            Ok(json::import_line(&serde_json::from_str(line)?).map_err(anyhow::Error::msg)?)
+        }
+        ImportFormat::Csv => {
+            let mut f = line.splitn(3, ',');
+            let (Some(key), Some(time)) = (f.next(), f.next()) else {
+                anyhow::bail!("want key,time[,value]");
+            };
+            Ok(Op::Set {
+                key: Arc::from(key),
+                time: cx.at(time.trim())?,
+                value: f.next().map_or(Value::None, Value::str),
+                fire: true,
+                mode: None,
+            })
+        }
+    }
+}
+
+async fn export(
+    cx: &Ctx,
+    c: &Client,
+    prefix: &str,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> anyhow::Result<u64> {
+    use std::io::Write;
+    let range = TimeRange {
+        start: from
+            .map(|t| cx.at(t))
+            .transpose()?
+            .unwrap_or(TimeRange::ALL.start),
+        end: to
+            .map(|t| cx.at(t))
+            .transpose()?
+            .unwrap_or(TimeRange::ALL.end),
+    };
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    let (mut after, mut n) = (None, 0);
+    loop {
+        let (keys, next) = c.keys(prefix, after, 1000).await?;
+        for k in keys {
+            // Deleted since the listing: skip.
+            let Some(ke) = c.get(&k).await? else { continue };
+            if ke.iter().any(|e| range.contains(e.time)) {
+                writeln!(out, "{}", json::export_line(&k, &ke))?;
+                n += 1;
+            }
+        }
+        match next {
+            Some(k) => after = Some(k.to_string()),
+            None => break,
+        }
+    }
+    out.flush()?;
+    Ok(n)
+}
+
+async fn import(
+    cx: &Ctx,
+    c: &Client,
+    file: &std::path::Path,
+    format: ImportFormat,
+    batch: usize,
+) -> anyhow::Result<u64> {
+    use std::io::BufRead;
+    let r: Box<dyn BufRead> = if file.as_os_str() == "-" {
+        Box::new(std::io::stdin().lock())
+    } else {
+        Box::new(std::io::BufReader::new(std::fs::File::open(file)?))
+    };
+    let (mut ops, mut lines, mut n) = (Vec::new(), Vec::new(), 0u64);
+    let mut flush = async |ops: &mut Vec<Op>, lines: &mut Vec<usize>| -> anyhow::Result<()> {
+        for (res, line) in c
+            .write(std::mem::take(ops), Durability::Default)
+            .await?
+            .into_iter()
+            .zip(lines.drain(..))
+        {
+            res.map_err(|e| anyhow::anyhow!("line {line}: {e}"))?;
+            n += 1;
+        }
+        Ok(())
+    };
+    for (i, line) in r.lines().enumerate() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        ops.push(import_op(cx, format, &line).map_err(|e| anyhow::anyhow!("line {}: {e}", i + 1))?);
+        lines.push(i + 1);
+        if ops.len() >= batch.max(1) {
+            flush(&mut ops, &mut lines).await?;
+        }
+    }
+    flush(&mut ops, &mut lines).await?;
+    Ok(n)
 }
 
 /// Runs an `admin` command against the server.
@@ -890,6 +1024,18 @@ pub fn admin(g: Global, cmd: AdminOnline, env: &Env) -> anyhow::Result<()> {
                 cx.one(json!({"revs": revs}), || {
                     format!("snapshot written for {} shards (revs {revs:?})", revs.len())
                 });
+            }
+            AdminOnline::Export { prefix, from, to } => {
+                let n = export(cx, c, &prefix, from.as_deref(), to.as_deref()).await?;
+                eprintln!("exported {n} keys");
+            }
+            AdminOnline::Import {
+                file,
+                format,
+                batch,
+            } => {
+                let n = import(cx, c, &file, format, batch).await?;
+                cx.one(json!({"imported": n}), || format!("imported {n} keys"));
             }
             AdminOnline::Backup { dir } => {
                 let dir = std::path::absolute(&dir)?;

@@ -1,0 +1,11 @@
+{
+  "format_version": 1,
+  "compat": [],
+  "ro_compat": [],
+  "incompat": [],
+  "shards": 2,
+  "engine": "memory",
+  "hash": "xxh3_64/seed0",
+  "last_writer_version": "0.0.0",
+  "created": "2026-12-06T13:38:56.736171191Z"
+}

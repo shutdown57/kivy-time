@@ -35,6 +35,7 @@ pub(crate) mod tag {
     pub const SUB_ACK: u8 = 11;
     pub const SUB_DLQ: u8 = 12;
     pub const DEFER: u8 = 13;
+    pub const LOAD: u8 = 14;
 }
 
 // ---------- encoding ----------
@@ -143,6 +144,7 @@ pub fn op_tag(op: &Op) -> u8 {
         Op::SubAck { .. } => tag::SUB_ACK,
         Op::SubDlq { .. } => tag::SUB_DLQ,
         Op::Defer { .. } => tag::DEFER,
+        Op::Load { .. } => tag::LOAD,
     }
 }
 
@@ -248,6 +250,7 @@ pub fn put_op_body(b: &mut Vec<u8>, op: &Op) {
             put_bytes(b, key.as_bytes());
             put_i64(b, to.0);
         }
+        Op::Load { key, ke } => put_key_entry(b, key, ke),
         Op::SubAck { name, ids } => {
             put_bytes(b, name.as_bytes());
             put_positions(b, ids.iter().copied());
@@ -730,6 +733,13 @@ impl<'a> Dec<'a> {
                 key: self.key()?,
                 to: Nanos(self.i64()?),
             },
+            tag::LOAD => {
+                let (key, ke) = self.key_entry()?;
+                Op::Load {
+                    key,
+                    ke: Box::new(ke),
+                }
+            }
             tag::SUB_ACK => Op::SubAck {
                 name: self.key()?,
                 ids: self.positions()?,

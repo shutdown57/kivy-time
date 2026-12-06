@@ -1004,6 +1004,62 @@ fn txn<K: KeyTable, I: IdxTable>(
     })
 }
 
+/// `Op::Load`: checks the state, then replaces the key with it.
+fn load<K: KeyTable, I: IdxTable>(
+    s: &mut State<K, I>,
+    lim: &Limits,
+    key: Key,
+    mut ke: KeyEntry,
+    rev: u64,
+) -> Result<(OpResult, bool), Error> {
+    lim.check_key(&key)?;
+    let bad = |why: &str| Err(Error::InvalidArgument(format!("key {key:?}: {why}")));
+    match (&ke.mode, &ke.entries) {
+        (Mode::Single, Entries::Single(_)) => {}
+        (Mode::History { .. }, Entries::History(m)) => {
+            if m.is_empty() {
+                return bad("no entries");
+            }
+            if m.iter().any(|(p, e)| *p != (e.time, e.seq)) {
+                return bad("history entries out of place");
+            }
+        }
+        _ => return bad("mode and entries disagree"),
+    }
+    for e in ke.iter() {
+        lim.check_value(&e.value)?;
+        if e.seq >= ke.next_seq {
+            return bad("an entry's seq is not below next_seq");
+        }
+    }
+    if let Some(r) = &ke.sched {
+        let (t, q) = r.next;
+        if ke
+            .entry(t, q)
+            .is_none_or(|e| e.state != EntryState::Pending)
+        {
+            return bad("the schedule's next entry is not a pending entry");
+        }
+    }
+    let old = s.keys.get(&key).map(|o| (o.id, o.create_rev, o.version));
+    remove_key(s, &key);
+    let (id, create_rev, version) = match old {
+        Some((id, c, v)) => (id, c, v + 1),
+        None => {
+            s.next_id += 1;
+            (s.next_id - 1, rev, 1)
+        }
+    };
+    (ke.id, ke.create_rev, ke.mod_rev, ke.version) = (id, create_rev, rev, version);
+    for e in ke.iter() {
+        s.idx.add(id, e);
+    }
+    let latest = ke.latest();
+    let (time, seq) = (latest.time, latest.seq);
+    s.keys.insert(key, ke);
+    Ok((OpResult::Put { rev, time, seq }, true))
+}
+
 /// Applies one non-txn op under `rev`. Returns the result and whether anything
 /// changed. Validates everything before the first change.
 fn write<K: KeyTable, I: IdxTable>(
@@ -1098,6 +1154,7 @@ fn write<K: KeyTable, I: IdxTable>(
             at,
         } => Ok(fire(s, lim, items, catch_up, at, rev)),
         Op::Defer { key, to } => defer(s, &key, to, now, rev),
+        Op::Load { key, ke } => load(s, lim, key, *ke, rev),
         Op::SubCreate { name, cfg } => {
             sub_op(s, rev, |log, subs| subs::create(log, subs, name, cfg))
         }

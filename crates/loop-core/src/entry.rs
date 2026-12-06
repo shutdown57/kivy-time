@@ -231,6 +231,12 @@ pub enum Op {
         ids: Vec<EvPos>,
         action: DlqAction,
     },
+    /// Replaces the whole key with this state (import). `id`, `create_rev`,
+    /// `mod_rev` and `version` are ignored: the shard sets its own.
+    Load {
+        key: Key,
+        ke: Box<KeyEntry>,
+    },
 }
 
 impl Op {

@@ -402,3 +402,72 @@ fn backup_then_restore() {
     let (code, _, _) = s.run(&["get", "after"]);
     assert_ne!(code, 0, "written after the backup");
 }
+
+#[test]
+fn export_import_round_trip() {
+    let t = tempfile::tempdir().unwrap();
+    let (dump, again) = (t.path().join("dump.jsonl"), t.path().join("again.jsonl"));
+    let a = Server::start(&[]);
+    a.ok(&["set", "s", "+1h", "--value", "text"]);
+    a.ok(&["set", "y", "+1h", "--bytes", "hi"]);
+    a.ok(&["set", "j", "+1h", "--value-json", r#"{"x":[1,2]}"#]);
+    a.ok(&["append", "h", "2026-01-01T00:00:00Z", "--int", "1"]);
+    a.ok(&["append", "h", "2026-01-02T00:00:00Z", "--float", "2.5"]);
+    a.ok(&["set", "past", "+50ms", "--value", "fired"]);
+    a.ok(&[
+        "set",
+        "r",
+        "+1h",
+        "--every",
+        "1h",
+        "--history",
+        "--count",
+        "5",
+    ]);
+    a.ok(&["set", "other/x", "+1h"]);
+    let export = |s: &Server, to: &Path, extra: &[&str]| {
+        let mut args = vec!["admin", "export"];
+        args.extend(extra);
+        std::fs::write(to, s.ok(&args)).unwrap();
+        std::fs::read_to_string(to).unwrap()
+    };
+    // Wait until "past" has fired so both exports agree on its state.
+    let t0 = Instant::now();
+    while a.json(&["get", "past"])["latest"]["state"] != "fired" {
+        assert!(
+            t0.elapsed() < Duration::from_secs(5),
+            "{}",
+            a.json(&["get", "past"])
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let first = export(&a, &dump, &[]);
+    assert_eq!(first.lines().count(), 7, "{first}");
+    assert_eq!(
+        export(&a, &again, &["--prefix", "other/"]).lines().count(),
+        1
+    );
+
+    let b = Server::start(&[]);
+    let j = b.json(&["admin", "import", dump.to_str().unwrap()]);
+    assert_eq!(j["imported"], 7);
+    assert_eq!(
+        export(&b, &again, &[]),
+        first,
+        "export → import → export is identical"
+    );
+    assert_eq!(b.json(&["get", "h"])["entries"], 2);
+
+    // CSV: key,time[,value]; errors name the line.
+    let csv = t.path().join("in.csv");
+    std::fs::write(&csv, "c1,2030-01-01T00:00:00Z,hello, world\nc2,+1h\n").unwrap();
+    assert_eq!(
+        b.json(&["admin", "import", csv.to_str().unwrap(), "--format", "csv"])["imported"],
+        2
+    );
+    assert_eq!(b.json(&["get", "c1"])["latest"]["value"], "hello, world");
+    std::fs::write(&csv, "ok,+1h\nbad\n").unwrap();
+    let (code, _, err) = b.run(&["admin", "import", csv.to_str().unwrap(), "--format", "csv"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("line 2"), "{err}");
+}

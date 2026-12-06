@@ -2,7 +2,11 @@
 
 use jiff::tz::TimeZone;
 use loop_core::time::{self, Format, Nanos};
-use loop_core::{Entry, EntryState, Event, KeyEntry, Mode, Value};
+use std::sync::Arc;
+
+use loop_core::entry::{Entries, Repeat};
+use loop_core::schedule::{CatchUp, Limits, ScheduleSpec};
+use loop_core::{Entry, EntryState, Event, KeyEntry, Mode, Op, Value};
 use serde_json::{Value as J, json};
 
 /// How times are written.
@@ -71,6 +75,169 @@ impl Out {
             "latest": self.entry(ke.latest()),
         })
     }
+}
+
+fn mode_json(m: Mode) -> J {
+    match m {
+        Mode::Single => json!("single"),
+        Mode::History {
+            max_entries,
+            max_age_ns,
+        } => json!({"history": {"max_entries": max_entries, "max_age_ns": max_age_ns}}),
+    }
+}
+
+fn typed(v: &Value) -> J {
+    json!({"type": v.kind(), "value": value(v)})
+}
+
+/// One key's whole state, as a line of `loop admin export` (times in ns).
+/// `import_line` reads it back exactly; ids and revisions are left out.
+#[must_use]
+pub fn export_line(k: &str, ke: &KeyEntry) -> J {
+    let sched = ke.sched.as_ref().map(|r| {
+        json!({
+            "schedule": r.spec.text(),
+            "tz": r.spec.tz(),
+            "until": r.limits.until.map(|t| t.0),
+            "count": r.limits.count,
+            "catch_up": match r.catch_up {
+                CatchUp::One => "one",
+                CatchUp::All => "all",
+                CatchUp::Skip => "skip",
+            },
+            "anchor": r.anchor.0,
+            "fired": r.fired,
+            "template": typed(&r.template),
+            "next": [r.next.0.0, r.next.1],
+        })
+    });
+    let entries: Vec<J> = ke
+        .iter()
+        .map(|e| json!({"time": e.time.0, "seq": e.seq, "state": state(e.state), "type": e.value.kind(), "value": value(&e.value)}))
+        .collect();
+    json!({
+        "key": k,
+        "mode": mode_json(ke.mode),
+        "next_seq": ke.next_seq,
+        "created": ke.created.0,
+        "updated": ke.updated.0,
+        "entries": entries,
+        "sched": sched,
+    })
+}
+
+/// The `Op::Load` for an `export_line`.
+///
+/// # Errors
+/// A missing or mistyped field.
+pub fn import_line(j: &J) -> Result<Op, String> {
+    let field = |o: &J, f: &str| o.get(f).filter(|v| !v.is_null()).cloned();
+    let need = |o: &J, f: &str| field(o, f).ok_or_else(|| format!("missing {f:?}"));
+    let int = |o: &J, f: &str| {
+        need(o, f)?
+            .as_i64()
+            .ok_or_else(|| format!("{f:?} is not an integer"))
+    };
+    let uint = |o: &J, f: &str| {
+        need(o, f)?
+            .as_u64()
+            .ok_or_else(|| format!("{f:?} is not a count"))
+    };
+    let text = |o: &J, f: &str| {
+        need(o, f)?
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("{f:?} is not a string"))
+    };
+    let tv = |o: &J| {
+        parse_value(
+            &o.get("value").cloned().unwrap_or(J::Null),
+            Some(&text(o, "type")?),
+        )
+    };
+    let u32_of = |n: u64, f: &str| u32::try_from(n).map_err(|_| format!("{f:?} is too large"));
+    let key = text(j, "key")?;
+    let mode = match need(j, "mode")? {
+        J::String(s) if s == "single" => Mode::Single,
+        m => {
+            let h = m
+                .get("history")
+                .ok_or("mode is \"single\" or {\"history\": …}")?;
+            Mode::History {
+                max_entries: field(h, "max_entries").and_then(|v| v.as_u64()),
+                max_age_ns: field(h, "max_age_ns").and_then(|v| v.as_i64()),
+            }
+        }
+    };
+    let mut list = Vec::new();
+    for e in need(j, "entries")?
+        .as_array()
+        .ok_or("entries is not a list")?
+    {
+        list.push(Entry {
+            time: Nanos(int(e, "time")?),
+            seq: u32_of(uint(e, "seq")?, "seq")?,
+            state: match text(e, "state")?.as_str() {
+                "pending" => EntryState::Pending,
+                "fired" => EntryState::Fired,
+                "silent" => EntryState::Silent,
+                s => return Err(format!("bad state {s:?}")),
+            },
+            value: tv(e)?,
+        });
+    }
+    let entries = match (mode, list.len()) {
+        (Mode::Single, 1) => Entries::Single(list.pop().expect("one")),
+        (Mode::Single, n) => return Err(format!("a single key has {n} entries")),
+        (Mode::History { .. }, 0) => return Err("no entries".into()),
+        (Mode::History { .. }, _) => {
+            Entries::History(list.into_iter().map(|e| ((e.time, e.seq), e)).collect())
+        }
+    };
+    let sched = match field(j, "sched") {
+        None => None,
+        Some(r) => {
+            let spec = ScheduleSpec::parse(&text(&r, "schedule")?, &text(&r, "tz")?)
+                .map_err(|e| e.to_string())?;
+            let next = need(&r, "next")?;
+            let (nt, nq) = (
+                next.get(0).and_then(J::as_i64),
+                next.get(1).and_then(J::as_u64),
+            );
+            let (Some(nt), Some(nq)) = (nt, nq) else {
+                return Err("sched.next is not [time, seq]".into());
+            };
+            Some(Arc::new(Repeat {
+                spec,
+                limits: Limits {
+                    until: field(&r, "until").and_then(|v| v.as_i64()).map(Nanos),
+                    count: field(&r, "count").and_then(|v| v.as_u64()),
+                },
+                catch_up: crate::input::catch_up(&text(&r, "catch_up")?)?,
+                anchor: Nanos(int(&r, "anchor")?),
+                fired: uint(&r, "fired")?,
+                template: tv(&need(&r, "template")?)?,
+                next: (Nanos(nt), u32_of(nq, "next")?),
+            }))
+        }
+    };
+    let ke = KeyEntry {
+        id: 0,
+        mode,
+        entries,
+        next_seq: u32_of(uint(j, "next_seq")?, "next_seq")?,
+        create_rev: 0,
+        mod_rev: 0,
+        version: 0,
+        created: Nanos(int(j, "created")?),
+        updated: Nanos(int(j, "updated")?),
+        sched,
+    };
+    Ok(Op::Load {
+        key: key.into(),
+        ke: Box::new(ke),
+    })
 }
 
 #[must_use]

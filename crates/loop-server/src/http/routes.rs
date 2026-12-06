@@ -1385,8 +1385,19 @@ async fn admin_backup(
 }
 
 fn stats_json(st: &St) -> J {
-    let s = st.db.view().stats();
-    json!({"rev": s.rev, "keys": s.keys, "entries": s.entries, "pending": s.pending})
+    let v = st.db.view();
+    let s = v.stats();
+    let shards: Vec<J> = (0..usize::from(st.db.shards()))
+        .map(|i| {
+            let (sv, d) = (v.shard(i), st.db.durability(i).durable_rev());
+            let x = sv.stats();
+            json!({
+                "shard": i, "rev": x.rev, "durable_rev": d, "flush_lag_revs": x.rev.saturating_sub(d),
+                "keys": x.keys, "entries": x.entries, "pending": x.pending, "events": sv.events().len(),
+            })
+        })
+        .collect();
+    json!({"rev": s.rev, "keys": s.keys, "entries": s.entries, "pending": s.pending, "shards": shards})
 }
 
 #[utoipa::path(get, path = "/v1/admin/stats", tag = "admin", summary = "Counters.", responses((status = 200, description = "OK", body = serde_json::Value)))]

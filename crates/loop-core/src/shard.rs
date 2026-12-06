@@ -374,7 +374,8 @@ impl Db {
             | Op::Del { key }
             | Op::DelEntry { key, .. }
             | Op::Repeat { key, .. }
-            | Op::Defer { key, .. } => Ok(self.shard_for(key)),
+            | Op::Defer { key, .. }
+            | Op::Load { key, .. } => Ok(self.shard_for(key)),
             Op::Txn { conds, ops } => {
                 let mut keys = conds
                     .iter()
@@ -544,7 +545,8 @@ fn op_key(op: &Op) -> Option<&Key> {
         | Op::Del { key }
         | Op::DelEntry { key, .. }
         | Op::Repeat { key, .. }
-        | Op::Defer { key, .. } => Some(key),
+        | Op::Defer { key, .. }
+        | Op::Load { key, .. } => Some(key),
         Op::Txn { .. }
         | Op::RetentionSweep
         | Op::Fire { .. }

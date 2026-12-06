@@ -142,6 +142,10 @@ Moving a value changes no revision and writes no WAL record. Recovery gives the 
 
 Limits: a fjall shard is read into memory to write its backup, and restore reads each snapshot file whole.
 
+## Format versions
+
+`MANIFEST` holds `format_version` (now 1) and feature flags. A build refuses a directory or backup with a newer format or an unknown incompatible feature, and names the version that last wrote it. `tests/fixtures/v1/` is a data directory written in format 1 (snapshot, value log, WAL to replay); every build must open it with the same content. When the format changes, the old fixture stays and a new one is added.
+
 ## The fjall engine
 
 `storage.engine = "fjall"` keeps keys and the time indexes in a [fjall](https://docs.rs/fjall) LSM tree under `<data_dir>/fjall`, so the data can be larger than RAM. The engine is recorded in `MANIFEST`: a directory made with one engine won't open with the other.

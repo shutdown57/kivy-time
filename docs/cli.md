@@ -61,12 +61,29 @@ Only the sha256 is stored. The token is printed once; keep it safe. Scopes are `
 | `admin reshard --shards N` | stopped | Changes the shard count |
 | `admin restore DIR [--data-dir X] [--engine E]` | stopped | Restores a backup into a new data directory, with either engine |
 | `admin backup DIR` | running | Backs up a consistent cut of every shard into a new directory (written by the server) |
+| `admin export [--prefix P] [--from T] [--to T]` | running | Writes every key's whole state to stdout as JSON lines |
+| `admin import FILE [--format jsonl\|csv] [--batch N]` | running | Loads `export` lines (each replaces its key) or CSV `key,time[,value]` (each a `set`); `-` reads stdin |
 | `admin flush` | running | Waits until every write so far is durable |
 | `admin snapshot` | running | Snapshots every shard now, then removes WAL segments that are no longer needed |
 | `admin stats` | running | Key, entry and pending counts |
 | `admin info` | running | Server version, protocol limits and counts |
 
 For the in-memory engine, `admin snapshot` also does the job of `compact`.
+
+### Export and import
+
+One line per key, times in nanoseconds since the epoch. Values carry their `type`, as in the HTTP API, so the round trip is exact:
+
+```json
+{"key":"h","mode":{"history":{"max_entries":null,"max_age_ns":null}},"next_seq":2,"created":1796564246283663530,"updated":1796564246288123362,"entries":[{"time":1767225600000000000,"seq":0,"state":"fired","type":"int","value":1}],"sched":null}
+```
+
+- `sched`: `{schedule, tz, until, count, catch_up, anchor, fired, template: {type, value}, next: [time, seq]}`.
+- Ids and revisions are not exported: the importing server assigns its own.
+- `--from` / `--to` select keys that have an entry in `[from, to)`, and export each such key whole.
+- Import replaces each key with its line's state (`Op::Load`). Imported pending entries fire as usual.
+- CSV has no quoting: everything after the second comma is the value, as text. A time can be in any input format (docs/formats.md).
+- Export reads a key at a time while the server keeps writing, so it is not a consistent cut. Use `admin backup` for that.
 `backup`, `restore`, `export`, `import` and `migrate` come in P13.
 
 ## Exit codes

@@ -1105,6 +1105,26 @@ loop set|append|get|history|del|cas|exists|at|range|next|keys|defer|watch|ack|na
   - CLI e2e backup → restore → serve; HTTP scope + 400.
 - **Fixed:** a race in `subs.rs` `watch_resume_and_reset` (read before routing; it failed under load).
 
+**Built in P13b (rev 3): export/import, format fixtures, per-shard stats.**
+- **`Op::Load { key, ke }`:** replaces a whole key with a given state.
+  - Validated: mode matches entries, seqs below `next_seq`, the schedule's `next` is a pending entry, key/value limits.
+  - The shard sets its own id and revs (`version` + 1 over an existing key); the old key's index entries are replaced.
+  - WAL tag 14; the protocol carries it through the shared op codec. Allowed in txns.
+- **JSONL** (`loop_server::json::{export_line, import_line}`): key, mode, `next_seq`, created/updated, entries `{time ns, seq, state, type, value}`, readable `sched`. Ids/revs left out.
+- **CLI:**
+  - `loop admin export [--prefix] [--from] [--to]`: online, paged keys + `get` per key. Not a cut, by design (backup is the cut). Range filters select keys and export them whole.
+  - `loop admin import FILE|- [--format jsonl|csv] [--batch]`: `Load` per JSONL line; CSV `key,time[,value]` → `Set` (no quoting: ponytail note). Errors name the line.
+- **Tests:**
+  - e2e: export → import → export is byte-identical (single, history, bytes, JSON, float, a fired entry, a schedule);
+  - prefix filter; CSV with commas in the value; a bad CSV line names its line;
+  - core `Load` test on both engines: validation, index swap, WAL replay.
+- **Migration:**
+  - `tests/fixtures/v1/` (snapshot + value-log segment + `.segs` + WAL to replay; regenerate with the ignored `make_fixture`) must open with the same content;
+  - a newer `format_version` is refused (data dir and backup).
+  - **No `loop admin migrate` command yet:** with one format there is nothing to migrate. Add it with format 2 (backup → convert into a new dir → swap; restore already builds a new dir and swaps).
+- **Stats:** `GET /v1/admin/stats` adds `shards: [{rev, durable_rev, flush_lag_revs, keys, entries, pending, events}]`. `compact` stays an alias of `snapshot`.
+  - Not done: memory, sub lag and scheduler queue depth, and per-shard stats in the binary protocol / CLI. Add when an operator needs them.
+
 ### P14: Client SDK and examples (`loop-client`, `examples/`)
 **`loop-client`:**
 - cargo features `socket`, `http`, `embedded` (an HTTP-only user doesn't pull in loop-core)

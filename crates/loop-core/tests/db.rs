@@ -215,3 +215,81 @@ proptest! {
         prop_assert_eq!(v.stats().entries, m.stats().entries);
     }
 }
+
+#[test]
+fn load_replaces_validates_and_replays() {
+    use loop_core::entry::Entries;
+    let d = tempfile::tempdir().unwrap();
+    let e = |t: i64, seq: u32, v: i64| Entry {
+        time: Nanos(T0 + t),
+        seq,
+        value: Value::Int(v),
+        state: loop_core::EntryState::Pending,
+    };
+    let ke = |mode, entries, next_seq| loop_core::KeyEntry {
+        id: 99,
+        mode,
+        entries,
+        next_seq,
+        create_rev: 99,
+        mod_rev: 99,
+        version: 99,
+        created: Nanos(1),
+        updated: Nanos(2),
+        sched: None,
+    };
+    let hist = loop_core::Mode::History {
+        max_entries: None,
+        max_age_ns: None,
+    };
+    let load = |ke| Op::Load {
+        key: Arc::from("k"),
+        ke: Box::new(ke),
+    };
+    {
+        let (db, _) = Db::open(d.path(), 2, &cfg()).unwrap();
+        let r = db.submit_blocking(vec![set("k", 50, 1)], DurabilityMode::Group);
+        assert!(r[0].is_ok());
+        let good = ke(
+            hist,
+            Entries::History(
+                [e(10, 3, 7), e(20, 5, 8)]
+                    .into_iter()
+                    .map(|x| ((x.time, x.seq), x))
+                    .collect(),
+            ),
+            6,
+        );
+        let bad = [
+            ke(hist, Entries::Single(e(1, 0, 1)), 1),
+            ke(loop_core::Mode::Single, Entries::Single(e(1, 4, 1)), 4),
+        ];
+        let mut ops = vec![load(good)];
+        ops.extend(bad.into_iter().map(load));
+        let r = db.submit_blocking(ops, DurabilityMode::Group);
+        assert!(r[0].is_ok(), "{r:?}");
+        assert!(
+            matches!(&r[1], Err(Error::InvalidArgument(m)) if m.contains("disagree")),
+            "{r:?}"
+        );
+        assert!(
+            matches!(&r[2], Err(Error::InvalidArgument(m)) if m.contains("next_seq")),
+            "{r:?}"
+        );
+    }
+    let (db, _) = Db::open(d.path(), 2, &cfg()).unwrap();
+    let v = db.view();
+    let k = v.get("k").unwrap();
+    assert_eq!(
+        k.iter().map(|x| x.seq).collect::<Vec<_>>(),
+        [3, 5],
+        "replayed from the WAL"
+    );
+    assert_eq!(
+        (k.version, k.create_rev, k.next_seq, k.created),
+        (2, 1, 6, Nanos(1))
+    );
+    // The old entry left the index, the loaded ones joined it.
+    let due: Vec<i64> = v.next_due(10).iter().map(|(_, x)| x.time.0 - T0).collect();
+    assert_eq!(due, [10, 20]);
+}
