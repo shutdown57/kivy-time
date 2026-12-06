@@ -1,0 +1,1 @@
+//! Rust client for `loop`.
