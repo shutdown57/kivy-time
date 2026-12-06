@@ -1,0 +1,96 @@
+# Configuration
+
+`loop` reads TOML. Every setting has a default, and unknown keys are rejected.
+
+Priority, highest first:
+
+1. `--set section.key=value` on the command line (repeatable)
+2. `LOOP_<SECTION>_<KEY>` environment variables, e.g. `LOOP_LOG_LEVEL=debug`, `LOOP_LIMITS_TXN_MAX_OPS=500`
+3. `--config <file>`
+4. `$XDG_CONFIG_HOME/loop/loop.toml` (default `~/.config/loop/loop.toml`)
+5. `/etc/loop/loop.toml`
+6. built-in defaults
+
+Values from `--set` and the environment are read as TOML values (`5`, `true`, `"text"`, `[1, 2]`). Anything that isn't valid TOML is taken as a plain string, so `LOOP_TIME_DEFAULT_TZ=Asia/Tehran` works without quotes. Environment variables whose second word isn't a section name (such as `LOOP_TOKEN`) are not config and are ignored here.
+
+Commands:
+- `loop config print-default` prints the defaults below.
+- `loop config check [file]` checks a file on its own. Without a file, it checks the full effective config.
+- `loop config show [-c file] [--set …]` prints the effective config.
+
+Durations and sizes are plain integers, with the unit in the key name (`_ms`, `_us`, `_secs`, `_bytes`).
+
+## [server]
+
+| Key | Default | Meaning |
+|---|---|---|
+| `data_dir` | see below | Data directory. Unset: `$STATE_DIRECTORY` (set by systemd `StateDirectory=`), else `$XDG_DATA_HOME/loop`, else `~/.local/share/loop`. |
+| `shutdown_timeout_ms` | `30000` | How long a graceful shutdown waits for clients before closing. |
+
+## [storage]
+
+| Key | Default | Meaning |
+|---|---|---|
+| `engine` | `"memory"` | `memory` (RAM index + WAL + snapshots) or `fjall` (LSM, for data larger than RAM). |
+| `shards` | `0` | Shard count, fixed when the data directory is created. `0` = number of CPUs. |
+| `wal_segment_bytes` | `67108864` | WAL segment size (64 MiB). At least 1 MiB. |
+| `snapshot_interval_secs` | `300` | Snapshot every this many seconds… |
+| `snapshot_wal_bytes` | `268435456` | …or after this much WAL (256 MiB), whichever comes first. |
+| `snapshots_keep` | `2` | Snapshots kept per shard. At least 1. |
+| `vlog_threshold_bytes` | `4096` | Values this large or larger move to the value log at snapshot time. |
+
+## [durability]
+
+| Key | Default | Meaning |
+|---|---|---|
+| `default` | `"async"` | `async` (reply after `write()`), `group` (reply after the next `fdatasync`), or `sync`. Can be overridden per request. |
+| `flush_interval_ms` | `1` | The flusher syncs at least this often. |
+| `max_unflushed_bytes` | `67108864` | Writers stall when this much is written but not synced. |
+| `max_unflushed_age_ms` | `100` | …or when the oldest unsynced write is this old. This bounds `async` loss on power failure. |
+
+## [limits]
+
+| Key | Default | Meaning |
+|---|---|---|
+| `key_max_bytes` | `1024` | Maximum key length (UTF-8 bytes). |
+| `value_max_bytes` | `1048576` | Maximum value size (1 MiB). |
+| `txn_max_ops` | `1000` | Maximum operations in one transaction. |
+| `batch_max_ops` | `10000` | Maximum operations in one batch. |
+| `list_max` | `10000` | Maximum `limit` for list and range queries. |
+| `memory_budget_bytes` | `0` | Writes get `OVERLOADED` above this. `0` = unlimited. |
+
+## [time]
+
+| Key | Default | Meaning |
+|---|---|---|
+| `default_tz` | `"UTC"` | IANA zone for civil times without an offset. See [formats.md](formats.md). |
+
+## [scheduler]
+
+| Key | Default | Meaning |
+|---|---|---|
+| `spin_window_us` | `20` | Busy-wait this long before each due time for precise firing. At most 50. |
+| `realtime_priority` | unset | `SCHED_FIFO` priority 1–99. Needs `CAP_SYS_NICE`. |
+| `cpu` | unset | Pin the scheduler thread to this CPU. |
+| `late_warn_threshold_us` | `1000` | Log a `warn` when an event fires later than this. |
+| `catch_up_default` | `"one"` | Overdue entries after downtime: `one` (fire once), `all` (fire every missed time), `skip`. |
+
+## [log]
+
+| Key | Default | Meaning |
+|---|---|---|
+| `level` | `"info"` | `EnvFilter` directives, e.g. `info,loop_core=debug`. `RUST_LOG` overrides it. Can be reloaded live. |
+| `format` | `"text"` | `text` or `json` (one object per line). |
+| `output` | `"stderr"` | `stderr`, `stdout`, `file`, or `journald`. |
+| `file_dir` | unset | Directory for `output = "file"`. Unset: `<data_dir>/log`. |
+| `file_rotation` | `"daily"` | `hourly`, `daily`, or `never`. |
+| `access_log` | `false` | Log every request (target `access`). |
+| `slow_op_ms` | `100` | Log operations slower than this at `warn`. `0` = off. |
+
+## [metrics]
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | Export Prometheus metrics. The list is in [operations.md](operations.md). |
+
+Sections for the network frontends, auth, webhooks, hooks and events (`[unix]`, `[http]`, `[resp]`, `[auth]`, `[webhooks]`, `[hooks]`, `[events]`, `[otel]`) are added in the phases that build them.

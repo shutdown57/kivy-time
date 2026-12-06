@@ -300,6 +300,8 @@ Each phase lists **Tasks** and **Done when**. Write the tests first, then the co
 
 **Tracing export**: feature `otel` (OTLP exporter). W3C `traceparent` is read from HTTP requests and sent on webhooks.
 
+**Built in P1 (rev 3):** `loop-server` is a library and the single `loop` binary (loop-cli) dispatches to it. Sections `[server] [storage] [durability] [limits] [time] [scheduler] [log] [metrics]`; CLI overrides are `--set section.key=value`. `loop time now|convert` also exists already (it only needs P2). **Moved to the phase that first needs them:** `[unix]` and `serve` → P8; `[http] [resp] [auth]`, `/metrics` serving, OTel + `traceparent`, hiding secrets in `config show` → P9/P11; `[webhooks] [hooks] [events]` → P7/P10; SIGHUP/admin reload wiring and "needs restart" warnings → P8 (`Logging::set_filter` exists and is tested). `promtool` isn't installed, so a unit test enforces the naming rules instead; add a promtool CI step when `/metrics` is served (P9).
+
 **Done when:**
 - config priority tests (with the env map), unknown key rejected, `print-default` passes `check`
 - log JSON parses, filter reload works, secrets hidden

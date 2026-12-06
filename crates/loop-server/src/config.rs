@@ -1,0 +1,504 @@
+//! Configuration: TOML layers, environment variables and `--set` overrides.
+//!
+//! Priority, highest first:
+//! 1. `--set section.key=value` (CLI)
+//! 2. `LOOP_<SECTION>_<KEY>` environment variables
+//! 3. `--config <file>`
+//! 4. `$XDG_CONFIG_HOME/loop/loop.toml` (default `~/.config/loop/loop.toml`)
+//! 5. `/etc/loop/loop.toml`
+//! 6. built-in defaults
+//!
+//! The environment is passed in as a map, so tests never touch the process
+//! environment (`std::env::set_var` is `unsafe` in edition 2024).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use toml::{Table, Value};
+
+pub type Env = HashMap<String, String>;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Config {
+    pub server: Server,
+    pub storage: Storage,
+    pub durability: Durability,
+    pub limits: Limits,
+    pub time: Time,
+    pub scheduler: Scheduler,
+    pub log: Log,
+    pub metrics: Metrics,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Server {
+    /// Unset: `$STATE_DIRECTORY` (systemd), else `$XDG_DATA_HOME/loop`,
+    /// else `~/.local/share/loop`.
+    pub data_dir: Option<PathBuf>,
+    pub shutdown_timeout_ms: u64,
+}
+
+impl Default for Server {
+    fn default() -> Self {
+        Self {
+            data_dir: None,
+            shutdown_timeout_ms: 30_000,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    Memory,
+    Fjall,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Storage {
+    pub engine: Engine,
+    /// Fixed when the data directory is created. 0 = number of CPUs.
+    pub shards: u16,
+    pub wal_segment_bytes: u64,
+    pub snapshot_interval_secs: u64,
+    /// Also snapshot after this much WAL is written.
+    pub snapshot_wal_bytes: u64,
+    pub snapshots_keep: u32,
+    pub vlog_threshold_bytes: u64,
+}
+
+impl Default for Storage {
+    fn default() -> Self {
+        Self {
+            engine: Engine::Memory,
+            shards: 0,
+            wal_segment_bytes: 64 << 20,
+            snapshot_interval_secs: 300,
+            snapshot_wal_bytes: 256 << 20,
+            snapshots_keep: 2,
+            vlog_threshold_bytes: 4096,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DurabilityMode {
+    Async,
+    Group,
+    Sync,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Durability {
+    pub default: DurabilityMode,
+    pub flush_interval_ms: u64,
+    pub max_unflushed_bytes: u64,
+    pub max_unflushed_age_ms: u64,
+}
+
+impl Default for Durability {
+    fn default() -> Self {
+        Self {
+            default: DurabilityMode::Async,
+            flush_interval_ms: 1,
+            max_unflushed_bytes: 64 << 20,
+            max_unflushed_age_ms: 100,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Limits {
+    pub key_max_bytes: u32,
+    pub value_max_bytes: u32,
+    pub txn_max_ops: u32,
+    pub batch_max_ops: u32,
+    pub list_max: u32,
+    /// 0 = unlimited.
+    pub memory_budget_bytes: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            key_max_bytes: 1024,
+            value_max_bytes: 1 << 20,
+            txn_max_ops: 1000,
+            batch_max_ops: 10_000,
+            list_max: 10_000,
+            memory_budget_bytes: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Time {
+    /// IANA zone for civil times without an offset.
+    pub default_tz: String,
+}
+
+impl Default for Time {
+    fn default() -> Self {
+        Self {
+            default_tz: "UTC".into(),
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CatchUp {
+    One,
+    All,
+    Skip,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Scheduler {
+    /// Busy-wait before each due time. At most 50.
+    pub spin_window_us: u32,
+    /// `SCHED_FIFO` priority 1..=99; unset = normal scheduling.
+    pub realtime_priority: Option<u8>,
+    /// Pin the scheduler thread to this CPU.
+    pub cpu: Option<usize>,
+    pub late_warn_threshold_us: u64,
+    pub catch_up_default: CatchUp,
+}
+
+impl Default for Scheduler {
+    fn default() -> Self {
+        Self {
+            spin_window_us: 20,
+            realtime_priority: None,
+            cpu: None,
+            late_warn_threshold_us: 1000,
+            catch_up_default: CatchUp::One,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogFormat {
+    Text,
+    Json,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogOutput {
+    Stderr,
+    Stdout,
+    File,
+    Journald,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Rotation {
+    Hourly,
+    Daily,
+    Never,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Log {
+    /// `EnvFilter` directives, e.g. `info,loop_core::wal=debug`.
+    /// `RUST_LOG` overrides it.
+    pub level: String,
+    pub format: LogFormat,
+    pub output: LogOutput,
+    /// For `output = "file"`. Unset: `<data_dir>/log`.
+    pub file_dir: Option<PathBuf>,
+    pub file_rotation: Rotation,
+    pub access_log: bool,
+    /// Log operations slower than this at `warn`. 0 = off.
+    pub slow_op_ms: u64,
+}
+
+impl Default for Log {
+    fn default() -> Self {
+        Self {
+            level: "info".into(),
+            format: LogFormat::Text,
+            output: LogOutput::Stderr,
+            file_dir: None,
+            file_rotation: Rotation::Daily,
+            access_log: false,
+            slow_op_ms: 100,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Metrics {
+    pub enabled: bool,
+}
+
+impl Default for Metrics {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("{path}: {source}")]
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("{origin}: {message}")]
+    Parse { origin: String, message: String },
+    #[error("invalid config: {0}")]
+    Invalid(String),
+}
+
+/// Where to load from. `env` is usually `std::env::vars().collect()`.
+#[derive(Clone, Debug)]
+pub struct Sources<'a> {
+    pub config_file: Option<&'a Path>,
+    pub env: &'a Env,
+    /// `section.key=value` pairs from `--set`, applied in order.
+    pub overrides: &'a [String],
+    /// Skip `/etc/loop/loop.toml` and the XDG file (for `config check <file>` and tests).
+    pub skip_system_files: bool,
+}
+
+const SECTIONS: &[&str] = &[
+    "server",
+    "storage",
+    "durability",
+    "limits",
+    "time",
+    "scheduler",
+    "log",
+    "metrics",
+];
+
+impl Config {
+    /// Loads all layers, then validates and resolves `data_dir`.
+    ///
+    /// # Errors
+    /// Unreadable or malformed files, unknown keys, invalid values.
+    pub fn load(src: &Sources) -> Result<Self, ConfigError> {
+        let mut merged =
+            Table::try_from(Self::default()).map_err(|e| ConfigError::Invalid(e.to_string()))?;
+        if !src.skip_system_files {
+            for p in system_files(src.env) {
+                if p.exists() {
+                    merge(&mut merged, read_toml(&p)?);
+                }
+            }
+        }
+        if let Some(p) = src.config_file {
+            merge(&mut merged, read_toml(p)?);
+        }
+        let mut env_vars: Vec<_> = src.env.iter().collect();
+        env_vars.sort(); // deterministic error messages
+        for (k, v) in env_vars {
+            if let Some((section, key)) = env_key(k) {
+                set(&mut merged, section, &key, v, &format!("env {k}"))?;
+            }
+        }
+        for o in src.overrides {
+            let (path, v) = o.split_once('=').ok_or_else(|| {
+                ConfigError::Invalid(format!("--set {o:?}: expected section.key=value"))
+            })?;
+            let (section, key) = path.split_once('.').ok_or_else(|| {
+                ConfigError::Invalid(format!("--set {o:?}: expected section.key=value"))
+            })?;
+            set(&mut merged, section, key, v, &format!("--set {path}"))?;
+        }
+        let mut cfg: Self = Value::Table(merged)
+            .try_into()
+            .map_err(|e: toml::de::Error| ConfigError::Parse {
+                origin: "config".into(),
+                message: e.to_string(),
+            })?;
+        cfg.validate()?;
+        if cfg.server.data_dir.is_none() {
+            cfg.server.data_dir = Some(default_data_dir(src.env)?);
+        }
+        Ok(cfg)
+    }
+
+    /// The default config as TOML, for `loop config print-default`.
+    ///
+    /// # Panics
+    /// Never: the default config always serializes.
+    #[must_use]
+    pub fn default_toml() -> String {
+        toml::to_string_pretty(&Self::default()).expect("default config serializes")
+    }
+
+    /// The config as TOML. There are no secrets yet; tokens (P9) will be hidden here.
+    ///
+    /// # Panics
+    /// Never: every config value serializes.
+    #[must_use]
+    pub fn to_toml(&self) -> String {
+        toml::to_string_pretty(self).expect("config serializes")
+    }
+
+    /// Checks values serde can't.
+    ///
+    /// # Errors
+    /// `Invalid` naming the first bad setting.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let bad = |m: String| Err(ConfigError::Invalid(m));
+        if jiff::tz::TimeZone::get(&self.time.default_tz).is_err() {
+            return bad(format!(
+                "time.default_tz: unknown time zone {:?}",
+                self.time.default_tz
+            ));
+        }
+        if self.scheduler.spin_window_us > 50 {
+            return bad(format!(
+                "scheduler.spin_window_us: {} is over the maximum of 50",
+                self.scheduler.spin_window_us
+            ));
+        }
+        if let Some(p) = self.scheduler.realtime_priority
+            && !(1..=99).contains(&p)
+        {
+            return bad(format!("scheduler.realtime_priority: {p} is not in 1..=99"));
+        }
+        if let Err(e) = tracing_subscriber::EnvFilter::builder().parse(&self.log.level) {
+            return bad(format!("log.level: {e}"));
+        }
+        if self.storage.snapshots_keep < 1 {
+            return bad("storage.snapshots_keep: must be at least 1".into());
+        }
+        if self.storage.wal_segment_bytes < 1 << 20 {
+            return bad("storage.wal_segment_bytes: must be at least 1 MiB".into());
+        }
+        if self.durability.flush_interval_ms == 0 {
+            return bad("durability.flush_interval_ms: must be at least 1".into());
+        }
+        Ok(())
+    }
+
+    /// The resolved data directory. Set by `load`.
+    ///
+    /// # Panics
+    /// When called on a config that did not come from `load`.
+    #[must_use]
+    pub fn data_dir(&self) -> &Path {
+        self.server
+            .data_dir
+            .as_deref()
+            .expect("data_dir is resolved by Config::load")
+    }
+}
+
+fn home(env: &Env) -> Result<PathBuf, ConfigError> {
+    env.get("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| ConfigError::Invalid("HOME is not set; set server.data_dir".into()))
+}
+
+/// XDG base dir: `$var` if set to an absolute path, else `~/<fallback>`.
+fn xdg(env: &Env, var: &str, fallback: &str) -> Result<PathBuf, ConfigError> {
+    match env.get(var).map(PathBuf::from) {
+        Some(p) if p.is_absolute() => Ok(p),
+        _ => Ok(home(env)?.join(fallback)),
+    }
+}
+
+fn system_files(env: &Env) -> Vec<PathBuf> {
+    let mut v = vec![PathBuf::from("/etc/loop/loop.toml")];
+    if let Ok(dir) = xdg(env, "XDG_CONFIG_HOME", ".config") {
+        v.push(dir.join("loop/loop.toml"));
+    }
+    v
+}
+
+fn default_data_dir(env: &Env) -> Result<PathBuf, ConfigError> {
+    // systemd sets STATE_DIRECTORY (colon-separated) for StateDirectory=.
+    if let Some(d) = env
+        .get("STATE_DIRECTORY")
+        .and_then(|s| s.split(':').next())
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(PathBuf::from(d));
+    }
+    Ok(xdg(env, "XDG_DATA_HOME", ".local/share")?.join("loop"))
+}
+
+fn read_toml(path: &Path) -> Result<Table, ConfigError> {
+    let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+        path: path.to_owned(),
+        source,
+    })?;
+    text.parse::<Table>().map_err(|e| ConfigError::Parse {
+        origin: path.display().to_string(),
+        message: e.to_string(),
+    })
+}
+
+/// Deep-merges `over` into `base`; tables merge, everything else replaces.
+fn merge(base: &mut Table, over: Table) {
+    for (k, v) in over {
+        match (base.get_mut(&k), v) {
+            (Some(Value::Table(b)), Value::Table(o)) => merge(b, o),
+            (_, v) => {
+                base.insert(k, v);
+            }
+        }
+    }
+}
+
+/// `LOOP_LOG_FILE_DIR` → `("log", "file_dir")`. Variables whose second part
+/// is not a config section (e.g. `LOOP_TOKEN`) are not config and are skipped.
+fn env_key(var: &str) -> Option<(&'static str, String)> {
+    let rest = var.strip_prefix("LOOP_")?;
+    let (section, key) = rest.split_once('_')?;
+    let section = SECTIONS.iter().find(|s| s.eq_ignore_ascii_case(section))?;
+    Some((section, key.to_ascii_lowercase()))
+}
+
+/// Sets `[section] key` from a string: parsed as a TOML value when it is one
+/// (`5`, `true`, `"x"`, `[1, 2]`), else taken as a plain string.
+fn set(
+    t: &mut Table,
+    section: &str,
+    key: &str,
+    raw: &str,
+    origin: &str,
+) -> Result<(), ConfigError> {
+    if !SECTIONS.contains(&section) {
+        return Err(ConfigError::Invalid(format!(
+            "{origin}: unknown section {section:?}"
+        )));
+    }
+    let value = format!("v = {raw}")
+        .parse::<Table>()
+        .ok()
+        .and_then(|mut t| t.remove("v"))
+        .unwrap_or_else(|| Value::String(raw.to_owned()));
+    match t
+        .entry(section)
+        .or_insert_with(|| Value::Table(Table::new()))
+    {
+        Value::Table(s) => {
+            s.insert(key.to_owned(), value);
+            Ok(())
+        }
+        _ => Err(ConfigError::Invalid(format!(
+            "{origin}: {section} is not a table"
+        ))),
+    }
+}

@@ -1,0 +1,148 @@
+//! Prometheus metrics. Every metric is declared in [`METRICS`] and listed in
+//! docs/operations.md; a test checks both, plus the naming rules:
+//! `loop_` prefix, base units, `_total` only on counters, no key names in labels.
+
+use metrics_exporter_prometheus::{BuildError, PrometheusBuilder, PrometheusHandle};
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Counter,
+    Gauge,
+    Histogram,
+}
+
+#[derive(Copy, Clone, Debug)]
+pub struct Def {
+    pub name: &'static str,
+    pub kind: Kind,
+    pub help: &'static str,
+    pub labels: &'static [&'static str],
+}
+
+pub const BUILD_INFO: &str = "loop_build_info";
+pub const START_TIME: &str = "loop_start_time_seconds";
+
+/// Every metric `loop` exports. Each phase adds its own here.
+pub const METRICS: &[Def] = &[
+    Def {
+        name: BUILD_INFO,
+        kind: Kind::Gauge,
+        help: "Build information; the value is always 1.",
+        labels: &["version"],
+    },
+    Def {
+        name: START_TIME,
+        kind: Kind::Gauge,
+        help: "Process start time in seconds since the Unix epoch.",
+        labels: &[],
+    },
+];
+
+/// Registers help text for every metric with the installed recorder.
+pub fn describe() {
+    for d in METRICS {
+        match d.kind {
+            Kind::Counter => metrics::describe_counter!(d.name, d.help),
+            Kind::Gauge => metrics::describe_gauge!(d.name, d.help),
+            Kind::Histogram => metrics::describe_histogram!(d.name, d.help),
+        }
+    }
+}
+
+/// Sets the metrics that never change after start.
+pub fn record_static() {
+    metrics::gauge!(BUILD_INFO, "version" => env!("CARGO_PKG_VERSION")).set(1.0);
+    #[allow(clippy::cast_precision_loss)] // seconds since 1970 fit in f64 exactly
+    let now = jiff::Timestamp::now().as_second() as f64;
+    metrics::gauge!(START_TIME).set(now);
+}
+
+/// Installs the global Prometheus recorder. The handle renders `/metrics` (served from P9).
+///
+/// # Errors
+/// A recorder is already installed.
+pub fn install() -> Result<PrometheusHandle, BuildError> {
+    let handle = PrometheusBuilder::new().install_recorder()?;
+    describe();
+    record_static();
+    Ok(handle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_follow_prometheus_rules() {
+        let mut seen = std::collections::HashSet::new();
+        for d in METRICS {
+            assert!(seen.insert(d.name), "{} declared twice", d.name);
+            assert!(
+                d.name.starts_with("loop_"),
+                "{}: missing loop_ prefix",
+                d.name
+            );
+            assert!(
+                d.name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+                "{}",
+                d.name
+            );
+            assert_eq!(
+                d.kind == Kind::Counter,
+                d.name.ends_with("_total"),
+                "{}: _total is for counters only",
+                d.name
+            );
+            for bad in ["_ms", "_us", "_ns", "_milliseconds", "_kb", "_mb"] {
+                assert!(
+                    !d.name.contains(bad),
+                    "{}: use base units (seconds, bytes)",
+                    d.name
+                );
+            }
+            assert!(
+                !d.labels.iter().any(|l| l.contains("key")),
+                "{}: no key names in labels",
+                d.name
+            );
+            assert!(d.help.ends_with('.'), "{}: help text", d.name);
+        }
+    }
+
+    #[test]
+    fn listed_in_operations_doc() {
+        let doc = include_str!("../../../docs/operations.md");
+        for d in METRICS {
+            assert!(
+                doc.contains(&format!("`{}`", d.name)),
+                "{} missing from docs/operations.md",
+                d.name
+            );
+        }
+    }
+
+    #[test]
+    fn renders_exposition_format() {
+        let recorder = PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        metrics::with_local_recorder(&recorder, || {
+            describe();
+            record_static();
+        });
+        let out = handle.render();
+        assert!(out.contains("# TYPE loop_build_info gauge"), "{out}");
+        assert!(
+            out.contains("# HELP loop_start_time_seconds Process start time"),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!(
+                "loop_build_info{{version=\"{}\"}} 1",
+                env!("CARGO_PKG_VERSION")
+            )),
+            "{out}"
+        );
+    }
+}
