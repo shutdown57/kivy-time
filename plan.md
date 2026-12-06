@@ -123,7 +123,7 @@ loop/
 - Parsing and formatting are built on `jiff` (`fmt::rfc2822`, `fmt::temporal` / RFC 9557, `strtime`, `fmt::friendly`). The tzdb is always bundled (`tzdb-bundle-always`), so zone lookups never depend on the host.
 - Leap seconds:
   - the 28-entry table (1972 to 2017, TAI−UTC = 37 s, GPS−UTC = 18 s) is embedded as final
-  - news coverage of the 28th CGPM (Oct 2026) reports no more leap seconds from 2027-05-20. **Check the BIPM resolution text in P2**; if not confirmed, add a loader for IERS `leap-seconds.list` with SHA-1 (`#h`) verification and expiry handling (`#@`).
+  - the 28th CGPM (Oct 2026) adopted Resolution 5: no leap seconds from 2027-05-20 (checked in P2, recorded in docs/formats.md), so no `leap-seconds.list` loader. Re-check the final BIPM text before v1.0.
   - `tai:` input that falls inside a leap second maps to `:59.999999999`
   - TAI/GPS conversion before 1972-01-01 is rejected (UTC had no whole-second offset then)
 - Durations:
@@ -317,7 +317,7 @@ Each phase lists **Tasks** and **Done when**. Write the tests first, then the co
 - relative, via jiff `friendly` plus `now/today/tomorrow/yesterday`: `+10m`, `in 2h 30m`, `3d ago`
 - `strptime` with `--input-format`
 - scale prefixes:
-  - `tai:`, `gps:` (seconds since the GPS epoch, or `gps:WEEK,SOW` with the full week number; 10-bit weeks rejected)
+  - `tai:`, `gps:` (seconds since the GPS epoch, or `gps:WEEK,SOW` with the full week number, never modulo 1024; a 10-bit week can't be detected, so docs say the week must be the full count)
   - `jd:`, `mjd:` (UTC/POSIX scale), and `jd:tt:` / `mjd:tt:` (TT = TAI + 32.184 s)
 
 **Format:**
@@ -331,14 +331,14 @@ Each phase lists **Tasks** and **Done when**. Write the tests first, then the co
 **Behaviour:**
 - precision-aware parsing turns into a half-open range: `2026-12-06T07:00` → `[07:00, 07:01)`
 - leap-second table and pre-1972 behaviour as defined in Core → Time
-- **Check the BIPM CGPM-2026 resolution text**, and record the result in docs/formats.md
+- BIPM CGPM-2026 result recorded in docs/formats.md (done in P2)
 
 **Done when:**
 - table tests for every format; proptest round-trip at nanosecond precision
 - DST gaps and overlaps in America/New_York, Europe/Berlin, Asia/Tehran
 - leap-second boundaries (2016-12-31T23:59:60 TAI ↔ POSIX), GPS week rollover dates
 - JD/MJD exactness, "in 1d" across DST
-- fuzz target `time_parse`
+- fuzz target `time_parse`: a proptest "never panics" test stands in for now; the cargo-fuzz target is added with the others in P16
 
 ### P3: In-memory engine and lock-free reads (`engine/memory.rs`, `entry.rs`, `keyid.rs`, `rev.rs`)
 **Snapshot:**
@@ -996,4 +996,4 @@ Severity: C = critical, I = important. Each line lists the change and the findin
 - I: no direct tokio-tungstenite dependency (version clash with axum); single rustls crypto provider
 - I: cargo-audit dropped (deny covers it); nextest + doctests; cargo-shear; typos; gungraun for CI benches
 
-**Still to verify during implementation:** the BIPM CGPM-2026 leap-second resolution text (P2); exact `imbl` vs `rpds` memory and speed numbers (P3 bench); fjall `KvSeparationOptions` behaviour under our workload (P12).
+**Still to verify during implementation:** the final adopted BIPM CGPM-2026 Resolution 5 text (press coverage and the draft confirmed it in P2; re-check before v1.0); exact `imbl` vs `rpds` memory and speed numbers (P3 bench); fjall `KvSeparationOptions` behaviour under our workload (P12).

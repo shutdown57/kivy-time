@@ -10,6 +10,9 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+jiff = { version = "1.1", features = ["tzdb-bundle-always"] }
+thiserror = "2"
+proptest = "1.12"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

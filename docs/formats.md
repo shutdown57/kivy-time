@@ -1,0 +1,72 @@
+# Time formats
+
+All times are stored as `Nanos`: **POSIX time** in nanoseconds since 1970-01-01T00:00:00Z (every day is 86 400 s, leap seconds not counted). Range: 1677-09-21 to 2262-04-11.
+
+## Input
+
+Formats are tried in this order. The first match wins.
+
+| # | Form | Examples | Precision |
+|---|---|---|---|
+| 1 | `--input-format` strptime pattern (nothing else is tried) | `%d/%m/%Y %H:%M` | ns |
+| 2 | scale prefix | `tai:1483228837`, `gps:1388000000`, `gps:2048,0`, `jd:2461016.5`, `mjd:61015`, `jd:tt:2451545`, `mjd:tt:51544.5` | ns |
+| 3 | `@seconds[.fraction]` | `@1796540400.25` | from the fraction digits |
+| 4 | unix integer `-?DIGITS[s\|ms\|us\|ns]` | `1796540400`, `1796540400123ms`, `-10s` | the unit |
+| 5 | keyword | `now`, `today`, `tomorrow`, `yesterday` | ns / day |
+| 6 | RFC 9557 / RFC 3339 / ISO 8601 | `2026-12-06T10:30:00+03:30[Asia/Tehran]`, `2026-12-06T07:00Z`, `20261206T070000Z` | from the text |
+| 7 | ISO week date, ordinal date, year-month | `2026-W49-7`, `2026-340T07:00`, `2026-12` | day / month / from the time |
+| 8 | civil date-time, date, time (in `--tz`) | `2026-12-06T07:00`, `2026-12-06`, `07:00` | from the text |
+| 9 | RFC 5322 | `Sun, 06 Dec 2026 07:00:00 +0000` | s |
+| 10 | relative | `+10m`, `-2h`, `in 2h 30m`, `3d ago`, `1 week` | ns |
+
+Rules:
+- **Unix integer unit**: the suffix wins, then `--unit`, then the digit count: up to 10 digits = s, 11–13 = ms, 14–16 = µs, more = ns.
+- **`-10s` is unix time −10 s** (rule 4 comes before rule 10). Write `10s ago` for a relative time.
+- **Precision gives a half-open range**: `2026-12-06T07:00` means `[07:00, 07:01)`, and `2026-12-06` means the whole day in the zone. On DST days that is 23 or 25 hours.
+- **Civil times in DST gaps and folds** use jiff's `compatible` rule: a time in a gap moves forward by the gap's length, and a time in a fold takes the earlier instant. An explicit offset (`01:30-05:00[America/New_York]`) is always respected.
+- **Relative units** `d`, `w`, `mo`, `y` are calendar units in `--tz`: `in 1d` across a DST change keeps the wall-clock time. `h`, `m`, `s`, `ms`, `us`, `ns` are exact.
+- **`-00:00`** (RFC 9557: UTC known, local offset unknown) parses as UTC.
+
+## Output (`--time-format`)
+
+| Name | Example (2026-12-06T07:00:00Z) |
+|---|---|
+| `ns` `us` `ms` `s` | `1796540400000000000` (rounded toward −∞) |
+| `rfc3339`, `rfc3339:N` | `2026-12-06T07:00:00Z`, `2026-12-06T07:00:00.000Z` (`Z` when the offset is zero) |
+| `rfc9557` | `2026-12-06T07:00:00+00:00[UTC]` |
+| `rfc5322` | `Sun, 6 Dec 2026 07:00:00 +0000` (whole seconds) |
+| `iso-week` | `2026-W49-7T07:00:00+00:00` |
+| `iso-ordinal` | `2026-340T07:00:00+00:00` |
+| `local` | `2026-12-06 10:30:00 +03:30 +0330` (in `--tz`) |
+| `strftime:<pattern>` | `strftime:%Y/%m/%d` → `2026/12/06` |
+| `tai`, `gps` | seconds, up to 9 fraction digits |
+| `gps-week` | `2448,0` (week,second-of-week; from 1980-01-06 only) |
+| `jd`, `mjd`, `jd:tt`, `mjd:tt` | days, up to 15 fraction digits (86.4 ps), from integer nanoseconds and never through `f64` |
+| `relative` | `in 1h 2m 3s`, `72h ago`, `now` |
+| `all` | every format above |
+
+## Time scales
+
+| Scale | Definition |
+|---|---|
+| TAI | `POSIX + (TAI − UTC)`, counted from 1970 (the same as Linux `CLOCK_TAI`) |
+| GPS | `TAI − 19 s`, counted from 1980-01-06T00:00:00 UTC. `gps:WEEK,SOW` takes the **full** week number (not modulo 1024) |
+| TT | `TAI + 32.184 s` |
+| JD / MJD | `JD = POSIX days + 2 440 587.5`, `MJD = JD − 2 400 000.5`, on the UTC/POSIX scale |
+| JD:tt / MJD:tt | the same, on the TT scale |
+
+- **Before 1972**, TAI, GPS and TT conversions are rejected, because UTC had no whole-second offset from TAI then.
+- **A TAI time inside a leap second** (UTC `23:59:60.x`) maps to `23:59:59.999999999`. POSIX time cannot represent `:60`.
+- **Hosts that smear leap seconds** in NTP shift event times by up to ±0.5 s around past leap seconds.
+
+## Leap seconds
+
+The embedded table has all 28 entries, from 1972-01-01 (TAI − UTC = 10 s) to 2017-01-01 (37 s). It is treated as **final**:
+
+- The 28th CGPM (Versailles, October 2026) adopted Resolution 5, from Draft Resolution C. It stops leap seconds from **2027-05-20** and widens the allowed UT1 − UTC difference to one hour.
+- The IERS announced no leap second before that date.
+- So no IERS `leap-seconds.list` loader is needed.
+
+Checked 2026-12-06 against press coverage and the BIPM draft resolutions. The final adopted text on bipm.org was not retrieved; re-check it before v1.0.
+
+Sources: [BIPM CGPM-2026 draft resolutions](https://www.bipm.org/documents/d/guest/cgpm-2026-draft-resolutions), [Euronews, 2026-10-16](https://www.euronews.com/2026/10/16/global-timekeeping-rules-change-leap-second-scrapped-from-2027), [IERS Bulletin C](https://hpiers.obspm.fr/iers/bul/bulc/bulletinc.dat).
