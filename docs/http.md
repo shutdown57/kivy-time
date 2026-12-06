@@ -1,0 +1,131 @@
+# HTTP API
+
+Base URL: `http://127.0.0.1:7170` by default (`[http] listen`; docs/config.md).
+Routes live under `/v1`.
+
+- **Request bodies:** JSON, with `Content-Type: application/json`.
+- **Keys in paths:** percent-encoded, so `jobs/a` is `/v1/keys/jobs%2Fa`. Keys may contain any characters.
+- **Errors:** RFC 9457 `application/problem+json`, with fields `type`, `title`, `status`, `detail`, `code` and `request_id`. The codes are listed in docs/protocol.md.
+
+## Auth
+
+`Authorization: Bearer loop_...`. Create tokens with `loop token create` and list them in `[[auth.tokens]]`.
+
+- **Without tokens:** no header is needed, which the server allows only on a loopback address.
+- **Scopes:**
+  - `read`, `write` and `admin`; `admin` includes the other two.
+  - A scope can be limited to a key prefix, e.g. `read:jobs/`.
+  - Listings (`/keys`, `/range`, `/at`, `/next`, `/subs`) show only the keys a token can read.
+  - Watch and subscription filters must fall inside the token's scope.
+- **Errors:**
+  - no token: `401 UNAUTHENTICATED`
+  - unknown token: `401 WRONG_CREDENTIALS`
+  - missing scope: `403 FORBIDDEN`
+  - over `rate_per_sec`: `429 RATE_LIMITED` with `Retry-After`
+- `/health`, `/livez`, `/ready`, `/readyz` and `/metrics` (with `metrics_public`) need no token.
+
+## Common query options
+
+| Option | Meaning |
+|---|---|
+| `time_format` | Output time format (`rfc3339` default, `ns`, `s`, ...; numeric formats are JSON numbers) |
+| `tz` | Zone for time input and output (default `[time] default_tz`) |
+| `durability` | `async`, `group`, `sync` for writes (default `[durability] default`) |
+
+Times in input accept everything `loop time convert` does: RFC 3339, `+10m`, `in 2h`, epoch numbers, and so on.
+
+## Keys
+
+| Route | |
+|---|---|
+| `PUT /v1/keys/{key}` | Write (body below). Responds `{rev, seq, entry_id}` with `ETag: "<rev>"`. |
+| `GET /v1/keys/{key}` / `HEAD` | The key and its latest entry. `ETag: "<mod_rev>"`. |
+| `DELETE /v1/keys/{key}` | `204`, or `404` |
+| `POST /v1/keys/{key}/defer` | `{"to": time}`: moves the pending entry |
+| `POST /v1/keys/{key}/entries` | Appends an entry (history key); `201` |
+| `GET /v1/keys/{key}/entries` | `from`, `to`, `limit`, `reverse`, `cursor` |
+| `DELETE /v1/keys/{key}/entries/{time_ns}:{seq}` | Deletes one entry |
+
+`If-Match: "<mod_rev>"` on `PUT` or `DELETE` makes the write a compare-and-set. `If-None-Match: *` creates the key only if it is missing. A failed condition returns `412`.
+
+Write body (every field is optional):
+
+```json
+{"time": "2026-12-10T15:00:00Z", "value": {"any": "json"}, "type": "json",
+ "fire": false, "history": true, "max_entries": 10, "max_age": "7d",
+ "every": "10s", "schedule": "0 9 * * mon-fri", "count": 5, "until": "+1d", "catch_up": "one"}
+```
+
+- `time` defaults to now.
+- Value types:
+  - Without `type`, JSON strings, integers, floats, booleans and null map to the same value type; arrays and objects become `json`.
+  - `type` can force `string`, `int`, `float`, `bool`, `json`, `bytes` (as hex) or `none`.
+
+## Queries
+
+| Route | |
+|---|---|
+| `GET /v1/at?t=2026-12-10` | Entries in the span `t` names (here, the whole day) |
+| `GET /v1/range?from=&to=` | Entries with `from <= time < to` |
+| `GET /v1/next?n=10` | The next pending entries |
+| `GET /v1/keys?prefix=` | Key names |
+
+Paged routes accept `limit` (at most `[limits] list_max`) and return `{items, next_cursor}`, plus a `Link: <...>; rel="next"` header. To get the next page, pass `cursor=<next_cursor>`.
+
+## Transactions and batches
+
+- `POST /v1/txn` takes `{"conds": [{"key", "mod_rev"} | {"key", "value", "type"?}], "ops": [op]}`. It is all or nothing, and every key must be in one shard (otherwise `422`).
+- `POST /v1/batch` takes `{"ops": [op]}` and applies each op on its own. The response is `{"results": [{"ok": {...}} | {"error": problem}]}`.
+- An op is `{"op": "set"|"append"|"del"|"del_entry"|"defer", "key": ..., ...}`. `set` and `append` take the write body fields; `del_entry` takes `entry_id`; `defer` takes `to`.
+- **`Idempotency-Key`:**
+  - The first response for a (token, key) pair is kept for `[http] idempotency_ttl_secs` and replayed, with `Idempotency-Replayed: true`.
+  - The same key with a different body returns `422`; a key whose request is still running returns `409`.
+  - Kept responses are stored in memory, so they are lost on restart.
+
+## Events (SSE)
+
+`GET /v1/watch?filter=tick` watches one key; `filter=jobs/*` watches a prefix, and `*` or nothing watches everything.
+
+- Event types:
+  - `event: due`: the event as JSON; `id:` is a resume cursor
+  - `event: lagged`: the client was too slow and events were dropped
+  - `event: reset`: history was trimmed past the cursor; the stream resumes from now
+- **Resuming:** send `Last-Event-ID` (or `?cursor=`). Events still within `[events] replay_window_secs` / `replay_max_events` are replayed; older history gives `reset`.
+- The server sends a keep-alive comment every `sse_keepalive_secs` and `retry:` set to `sse_retry_ms`.
+- More than `max_streams` open streams gets `503 OVERLOADED`.
+- Browsers allow about 6 HTTP/1.1 connections per origin, so put the API behind HTTP/2 for many streams.
+
+## Subscriptions
+
+| Route | |
+|---|---|
+| `POST /v1/subs` | `{"name", "filter", "ack_wait", "max_deliveries", "max_inflight", "ordered_per_key", "deliver": "new"/"all"/time}`; `201` |
+| `GET /v1/subs`, `GET /v1/subs/{name}`, `DELETE /v1/subs/{name}` | List, info (with pending, inflight and DLQ counts), delete |
+| `POST /v1/subs/{name}/read` | `{"consumer", "max", "wait": "5s"}`: long poll; the wait is capped under the request timeout |
+| `GET /v1/subs/{name}/events?consumer=` | SSE: `due` events, with `id:` set to the event id |
+| `POST /v1/subs/{name}/ack` / `nack` | `{"id"}` or `{"ids": [...]}`; `nack` also takes `delay` |
+| `POST /v1/subs/{name}/claim` | `{"consumer", "min_idle", "max"}` |
+| `GET /v1/subs/{name}/dlq`, `POST /v1/subs/{name}/dlq` | List the DLQ; `{"action": "replay"/"purge", "ids": [...]}` |
+
+Managing a subscription needs `write` on its filter; consuming it needs `read`.
+
+## Other
+
+| Route | Scope | |
+|---|---|---|
+| `GET /v1/time/convert?t=&format=` | any | Parse and format a time |
+| `POST /v1/admin/{reload,flush,snapshot,compact}` | admin | `reload` = SIGHUP (log filter, tokens); `compact` = `snapshot` |
+| `GET /v1/admin/{stats,info,config,metrics}` | admin | `config` returns the effective TOML |
+| `GET /health`, `/livez`, `/ready`, `/readyz` | none | `ready` returns 503 while shutting down |
+| `GET /metrics` | none (`metrics_public`) | Prometheus |
+
+## Limits and timeouts
+
+All of these are in `[http]`:
+
+- **Header read timeout** (slowloris protection) and **max header size**: past either, the connection is closed.
+- **Body limit:** returns `413`.
+- **Request timeout:** returns `504`. It applies to request/response routes only.
+- **Concurrency limit:** returns `503` with `Retry-After`. It applies to request/response routes only.
+- **Connection limit:** extra connections are closed right after they are accepted.
+- **HTTP/2:** a cap on streams per connection.

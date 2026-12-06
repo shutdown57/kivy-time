@@ -776,6 +776,29 @@ loop set|append|get|history|del|cas|exists|at|range|next|keys|defer|watch|ack|na
 - slowloris test (header timeout)
 - auth/scope/rate-limit tests; OpenAPI diff check
 
+**Built in P9a (rev 3): HTTP API core.**
+- `loop-server/src/http/`: axum 0.8.9, served through the hyper-util `auto::Builder` (HTTP/1 header read timeout, max header size via `max_buf_size`, HTTP/2 max streams, graceful shutdown via `GracefulShutdown`). It starts with `loop serve` when `[http] listen` is set (default `127.0.0.1:7170`). Every route in the plan is built except `/ws` and `/tickets` (P9b) and `admin/backup` (P13). The full reference is docs/http.md.
+- Config `[http]` (limits, timeouts, SSE, idempotency TTL, `metrics_public`) and `[auth] tokens`. **A non-loopback listen without tokens is a config error.** Tokens reload on SIGHUP and on `POST /admin/reload` (which sends SIGHUP to the server itself).
+- Auth:
+  - The hash of the presented token is compared in constant time against every entry.
+  - Scopes with prefixes; `admin` includes the others.
+  - Listings are filtered to readable keys, and watch/subscription filters must lie inside the token's scope.
+  - Token-bucket rate limit per token.
+- Middleware written in-house instead of tower-http (no new dependencies): request id (a client `X-Request-Id` is kept, and it appears in problems through a task-local) plus the access log (path only); concurrency limit and timeout on request/response routes only; the streaming cap as a semaphore. Errors are RFC 9457, including axum's own rejections (body too large → 413, wrong content type → 415, bad JSON → 400, wrong shape → 422, and the 404/405 fallbacks).
+- `Idempotency-Key` on txn/batch: per token, request hash, TTL; replay, 422 on a different body, 409 while in progress. **In memory** (`ponytail:` note).
+- **Watch filters**: `key`, `prefix*`, `*`. Full glob filters are still not done; they need a core `Filter::Glob`.
+- SSE: `retry:`, keep-alive comments, `id:` = cursor (watch) or event id (subscription), `Last-Event-ID` resume, `event: reset`, `X-Accel-Buffering: no`. Streams end on shutdown. Subscription SSE and `read` long-polls poll `fetch` with backoff (`ponytail:` note; a notify would cut latency).
+- Shared code: `loop-server/src/json.rs` (value, entry, event and key JSON, now also used by `loop -o json`) and `input.rs` (durations, modes, catch-up, write→op, also used by `loop set`). New dependencies: axum, hyper, hyper-util, futures-util. sha2 was added in P8b.
+- Tests (`loop-server/tests/http.rs`, raw HTTP/1.1, no client dependency):
+  - every route; keys containing `/ : % { }` and spaces; ETag, If-Match and If-None-Match; HEAD; paging with Link
+  - txn and batch; Idempotency-Key replay and mismatch
+  - every 4xx problem; request id
+  - auth: 401 (both kinds), 403, prefix filtering, 429 with Retry-After; refusing a non-loopback listen without tokens
+  - SSE: keep-alive, retry, resume, reset; stream cap 503; subscription long poll, nack, ack, SSE
+  - slowloris cut-off; concurrency limit 503 and the long-poll cap
+- Mutation check: ignoring prefix scopes fails the auth test.
+- **P9b (next)**: WebSocket (`/ws`: Origin check, ping, max message size, bounded queue), `/tickets` for browsers (query string dropped from logs), TLS (axum-server/rustls), utoipa + `docs/openapi.json` with a diff check, CORS, compression, `traceparent`.
+
 ### P10: Webhooks and hook commands (`webhooks/`, `hooks.rs`)
 **Webhooks** follow the **Standard Webhooks** spec:
 - each webhook is a durable subscription delivered by HTTP POST (so it gets the retained log, `durable_rev` gating and the DLQ)

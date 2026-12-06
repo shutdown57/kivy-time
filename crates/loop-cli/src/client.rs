@@ -8,13 +8,14 @@ use clap::{Args, Subcommand, ValueEnum};
 use clap_complete::engine::{ArgValueCompleter, CompletionCandidate};
 use jiff::tz::TimeZone;
 use loop_client::{Client, ClientError, Code, Durability, Response, WireError};
-use loop_core::schedule::{CatchUp, Limits, ScheduleSpec};
+use loop_core::schedule::CatchUp;
 use loop_core::time::{self, Format, Nanos, ParseOpts, TimeRange};
 use loop_core::{
-    Cursor, Deliver, DlqAction, Entry, EntryState, Event, EventId, Filter, Key, KeyEntry, Mode, Op,
-    OpResult, SubConfig, Value,
+    Cursor, Deliver, DlqAction, Entry, Event, EventId, Filter, Key, Op, OpResult, SubConfig, Value,
 };
 use loop_server::config::Env;
+use loop_server::input;
+use loop_server::json::{self, Out};
 use serde_json::{Value as J, json};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum, serde::Deserialize)]
@@ -358,11 +359,7 @@ fn usage(m: impl Into<String>) -> anyhow::Error {
 }
 
 fn dur(s: &str) -> anyhow::Result<Duration> {
-    let d: jiff::SignedDuration = s
-        .parse()
-        .map_err(|e| usage(format!("bad duration {s:?}: {e}")))?;
-    d.try_into()
-        .map_err(|_| usage(format!("negative duration {s:?}")))
+    input::duration(s).map_err(usage)
 }
 
 fn id(s: &str) -> anyhow::Result<EventId> {
@@ -371,16 +368,14 @@ fn id(s: &str) -> anyhow::Result<EventId> {
 
 pub struct Ctx {
     g: Settings,
-    tz: TimeZone,
-    fmt: Format,
-    now: Nanos,
+    out: Out,
 }
 
 impl Ctx {
     fn parse(&self, s: &str) -> anyhow::Result<time::Parsed> {
         let opts = ParseOpts {
-            now: self.now,
-            tz: self.tz.clone(),
+            now: self.out.now,
+            tz: self.out.tz.clone(),
             unit: None,
             input_format: None,
         };
@@ -392,8 +387,7 @@ impl Ctx {
     }
 
     fn time(&self, t: Nanos) -> J {
-        let s = time::format(t, &self.fmt, &self.tz, self.now).unwrap_or_else(|_| t.0.to_string());
-        s.parse::<i64>().map_or(J::String(s), J::from)
+        self.out.time(t)
     }
 
     fn time_text(&self, t: Nanos) -> String {
@@ -404,35 +398,18 @@ impl Ctx {
     }
 
     fn entry(&self, e: &Entry) -> J {
-        json!({
-            "time": self.time(e.time),
-            "seq": e.seq,
-            "state": state(e.state),
-            "type": e.value.kind(),
-            "value": value(&e.value),
-        })
+        self.out.entry(e)
     }
 
     fn event(&self, e: &Event) -> J {
-        json!({
-            "id": e.id.to_string(),
-            "key": &*e.key,
-            "time": self.time(e.time),
-            "seq": e.seq,
-            "type": e.value.kind(),
-            "value": value(&e.value),
-            "fired_at": self.time(e.fired_at),
-            "late_by_ns": e.late_by_ns,
-            "missed": e.missed,
-            "delivery_count": e.delivery_count,
-        })
+        self.out.event(e)
     }
 
     fn entry_line(&self, e: &Entry) -> String {
         format!(
             "{}  {:<7} {}",
             self.time_text(e.time),
-            state(e.state),
+            json::state(e.state),
             text(&e.value)
         )
     }
@@ -495,53 +472,13 @@ fn more_hint(more: bool) {
     }
 }
 
-fn state(s: EntryState) -> &'static str {
-    match s {
-        EntryState::Pending => "pending",
-        EntryState::Fired => "fired",
-        EntryState::Silent => "silent",
-    }
-}
-
-fn value(v: &Value) -> J {
-    match v {
-        Value::None => J::Null,
-        Value::Str(s) => J::from(&**s),
-        Value::Int(i) => J::from(*i),
-        Value::Float(f) => J::from(*f),
-        Value::Bool(b) => J::from(*b),
-        Value::Json(r) => serde_json::from_str(r.get()).unwrap_or(J::Null),
-        Value::Bytes(b) => J::from(b.iter().map(|x| format!("{x:02x}")).collect::<String>()),
-    }
-}
-
 fn text(v: &Value) -> String {
     match v {
         Value::None => "-".into(),
         Value::Str(s) => s.to_string(),
         Value::Json(r) => r.get().to_owned(),
-        v => value(v).to_string(),
+        v => json::value(v).to_string(),
     }
-}
-
-fn key_json(cx: &Ctx, k: &str, ke: &KeyEntry) -> J {
-    let mode = match ke.mode {
-        Mode::Single => json!("single"),
-        Mode::History {
-            max_entries,
-            max_age_ns,
-        } => json!({"history": {"max_entries": max_entries, "max_age_ns": max_age_ns}}),
-    };
-    json!({
-        "key": k,
-        "mode": mode,
-        "entries": ke.iter().count(),
-        "create_rev": ke.create_rev,
-        "mod_rev": ke.mod_rev,
-        "version": ke.version,
-        "repeating": ke.sched.is_some(),
-        "latest": cx.entry(ke.latest()),
-    })
 }
 
 fn write_line(r: &OpResult) -> (J, String) {
@@ -562,25 +499,10 @@ fn write_line(r: &OpResult) -> (J, String) {
     }
 }
 
-fn mode(m: &ModeArgs) -> anyhow::Result<Option<Mode>> {
-    if !m.history && m.max_entries.is_none() && m.max_age.is_none() {
-        return Ok(None);
-    }
-    let max_age_ns = m
-        .max_age
-        .as_deref()
-        .map(|a| dur(a).map(|d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX)))
-        .transpose()?;
-    Ok(Some(Mode::History {
-        max_entries: m.max_entries,
-        max_age_ns,
-    }))
-}
-
 fn tz_name(cx: &Ctx) -> String {
     cx.g.tz
         .clone()
-        .or_else(|| cx.tz.iana_name().map(str::to_owned))
+        .or_else(|| cx.out.tz.iana_name().map(str::to_owned))
         .unwrap_or_else(|| "UTC".into())
 }
 
@@ -637,9 +559,11 @@ pub fn run(
     let tok = token(&g, env)?;
     let cx = Ctx {
         g,
-        tz,
-        fmt,
-        now: Nanos::now(),
+        out: Out {
+            fmt,
+            tz,
+            now: Nanos::now(),
+        },
     };
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -684,45 +608,26 @@ async fn exec(cx: &Ctx, c: &Client, cmd: DataCmd) -> anyhow::Result<()> {
             mode: m,
             sched,
         } => {
-            let key = Key::from(key.as_str());
-            let at = cx.at(&time)?;
-            let value = value.get()?;
-            let mode = mode(&m)?;
-            let spec = match (&sched.every, &sched.schedule) {
-                (Some(e), _) => Some(format!("every {e}")),
-                (None, Some(s)) => Some(s.clone()),
-                (None, None) => None,
-            };
-            let op = match spec {
-                Some(text) => Op::Repeat {
-                    key,
-                    value,
-                    mode,
-                    spec: ScheduleSpec::parse(&text, &tz_name(cx)).map_err(usage)?,
-                    limits: Limits {
-                        until: sched.until.as_deref().map(|u| cx.at(u)).transpose()?,
-                        count: sched.count,
-                    },
-                    catch_up: match sched.catch_up {
-                        CatchUpArg::One => CatchUp::One,
-                        CatchUpArg::All => CatchUp::All,
-                        CatchUpArg::Skip => CatchUp::Skip,
-                    },
-                    start: Some(at),
+            let w = input::Write {
+                time: cx.at(&time)?,
+                value: value.get()?,
+                fire,
+                mode: input::mode(m.history, m.max_entries, m.max_age.as_deref()).map_err(usage)?,
+                schedule: match (sched.every, sched.schedule) {
+                    (Some(e), _) => Some(format!("every {e}")),
+                    (None, s) => s,
                 },
-                None => {
-                    if sched.count.is_some() || sched.until.is_some() {
-                        return Err(usage("--count / --until need --every or --schedule"));
-                    }
-                    Op::Set {
-                        key,
-                        time: at,
-                        value,
-                        fire,
-                        mode,
-                    }
-                }
+                count: sched.count,
+                until: sched.until.as_deref().map(|u| cx.at(u)).transpose()?,
+                catch_up: match sched.catch_up {
+                    CatchUpArg::One => CatchUp::One,
+                    CatchUpArg::All => CatchUp::All,
+                    CatchUpArg::Skip => CatchUp::Skip,
+                },
             };
+            let op = w
+                .op(Key::from(key.as_str()), false, &tz_name(cx))
+                .map_err(usage)?;
             let (j, l) = write_line(&c.write_one(op, d).await?);
             cx.one(j, || l);
         }
@@ -790,7 +695,7 @@ async fn exec(cx: &Ctx, c: &Client, cmd: DataCmd) -> anyhow::Result<()> {
             let ke = c.get(&key).await?.ok_or_else(|| {
                 ClientError::Server(WireError::new(Code::NotFound, format!("key {key:?}")))
             })?;
-            cx.one(key_json(cx, &key, &ke), || {
+            cx.one(cx.out.key(&key, &ke), || {
                 format!(
                     "{key}  {}  (mod_rev {})",
                     cx.entry_line(ke.latest()),

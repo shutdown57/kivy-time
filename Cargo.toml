@@ -41,6 +41,10 @@ tracing-journald = "0.3.2"
 metrics = "0.25"
 metrics-exporter-prometheus = { version = "0.19", default-features = false }
 tempfile = "3"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "http2", "json", "query", "tokio", "matched-path"] }
+hyper = { version = "1", features = ["http1", "http2", "server"] }
+hyper-util = { version = "0.1.21", features = ["http1", "http2", "server", "server-auto", "server-graceful", "service", "tokio"] }
+futures-util = { version = "0.3", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

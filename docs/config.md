@@ -96,6 +96,42 @@ Durations and sizes are plain integers, with the unit in the key name (`_ms`, `_
 | `idle_timeout_secs` | `0` | Close connections that send nothing for this long. `0` = never. |
 | `max_frame_bytes` | `16777216` | Larger frames are rejected before anything is allocated. |
 
+## [http]
+
+| Key | Default | Meaning |
+|---|---|---|
+| `listen` | `"127.0.0.1:7170"` | `host:port`; empty turns HTTP off. A non-loopback address needs at least one `[[auth.tokens]]`. |
+| `body_max_bytes` | `8388608` | Larger bodies get `413 TOO_LARGE`. |
+| `header_max_bytes` | `16384` | Larger request headers close the connection. |
+| `header_read_timeout_ms` | `10000` | Connections that don't finish sending headers in time are closed (slowloris). |
+| `request_timeout_ms` | `30000` | Request/response routes only; streams are not limited. Past it: `504 TIMEOUT`. |
+| `max_connections` | `10000` | More connections are closed right after they are accepted. |
+| `max_concurrent_requests` | `1024` | Request/response routes in progress; more get `503 OVERLOADED`. |
+| `max_streams` | `1000` | Open event streams (SSE); more get `503 OVERLOADED`. |
+| `http2_max_concurrent_streams` | `100` | Per HTTP/2 connection. |
+| `sse_keepalive_secs` | `15` | Interval of SSE keep-alive comments. |
+| `sse_retry_ms` | `3000` | The `retry:` sent to SSE clients. |
+| `idempotency_ttl_secs` | `86400` | How long a response to a request with an `Idempotency-Key` is kept for replays. |
+| `metrics_public` | `true` | Serve `/metrics` without a token. With `false` it needs the `admin` scope. |
+
+## [auth]
+
+| Key | Default | Meaning |
+|---|---|---|
+| `tokens` | `[]` | Accepted tokens, as `[[auth.tokens]]` tables (below). Empty: no token needed, which is allowed only with a loopback `http.listen`. |
+
+Each `[[auth.tokens]]` table (`loop token create` prints one):
+
+| Key | Meaning |
+|---|---|
+| `name` | Shown in logs and metrics. |
+| `sha256` | Lowercase hex sha256 of the token; the token itself is never stored. |
+| `scopes` | `read`, `write`, `admin`, each optionally limited to a key prefix: `read:jobs/`. `admin` includes the others. |
+| `rate_per_sec` | Requests per second (0 = unlimited). Over it: `429 RATE_LIMITED` with `Retry-After`. |
+| `burst` | Requests allowed at once on top of the rate (default: the rate). |
+
+Tokens are reloaded on SIGHUP and `POST /v1/admin/reload`.
+
 ## [log]
 
 | Key | Default | Meaning |

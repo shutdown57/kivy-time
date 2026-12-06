@@ -2,6 +2,9 @@
 
 pub mod config;
 pub mod db;
+pub mod http;
+pub mod input;
+pub mod json;
 pub mod logging;
 pub mod metrics;
 pub mod serve;

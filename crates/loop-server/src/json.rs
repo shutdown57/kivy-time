@@ -1,0 +1,184 @@
+//! JSON forms of values, entries, events and keys (HTTP API and `loop -o json`).
+
+use jiff::tz::TimeZone;
+use loop_core::time::{self, Format, Nanos};
+use loop_core::{Entry, EntryState, Event, KeyEntry, Mode, Value};
+use serde_json::{Value as J, json};
+
+/// How times are written.
+#[derive(Clone, Debug)]
+pub struct Out {
+    pub fmt: Format,
+    pub tz: TimeZone,
+    pub now: Nanos,
+}
+
+impl Out {
+    /// Numeric formats (`ns`, `s`, ...) become JSON numbers.
+    #[must_use]
+    pub fn time(&self, t: Nanos) -> J {
+        let s = time::format(t, &self.fmt, &self.tz, self.now).unwrap_or_else(|_| t.0.to_string());
+        s.parse::<i64>().map_or(J::String(s), J::from)
+    }
+
+    #[must_use]
+    pub fn entry(&self, e: &Entry) -> J {
+        json!({
+            "time": self.time(e.time),
+            "seq": e.seq,
+            "entry_id": format!("{}:{}", e.time.0, e.seq),
+            "state": state(e.state),
+            "type": e.value.kind(),
+            "value": value(&e.value),
+        })
+    }
+
+    #[must_use]
+    pub fn event(&self, e: &Event) -> J {
+        json!({
+            "id": e.id.to_string(),
+            "key": &*e.key,
+            "time": self.time(e.time),
+            "seq": e.seq,
+            "type": e.value.kind(),
+            "value": value(&e.value),
+            "fired_at": self.time(e.fired_at),
+            "late_by_ns": e.late_by_ns,
+            "missed": e.missed,
+            "delivery_count": e.delivery_count,
+        })
+    }
+
+    #[must_use]
+    pub fn key(&self, k: &str, ke: &KeyEntry) -> J {
+        let mode = match ke.mode {
+            Mode::Single => json!("single"),
+            Mode::History {
+                max_entries,
+                max_age_ns,
+            } => {
+                json!({"history": {"max_entries": max_entries, "max_age_ns": max_age_ns}})
+            }
+        };
+        json!({
+            "key": k,
+            "mode": mode,
+            "entries": ke.iter().count(),
+            "create_rev": ke.create_rev,
+            "mod_rev": ke.mod_rev,
+            "version": ke.version,
+            "repeating": ke.sched.is_some(),
+            "latest": self.entry(ke.latest()),
+        })
+    }
+}
+
+#[must_use]
+pub fn state(s: EntryState) -> &'static str {
+    match s {
+        EntryState::Pending => "pending",
+        EntryState::Fired => "fired",
+        EntryState::Silent => "silent",
+    }
+}
+
+/// Strings, numbers, booleans and null map to themselves; JSON values are
+/// inlined; bytes are lowercase hex (with `"type": "bytes"` next to them).
+#[must_use]
+pub fn value(v: &Value) -> J {
+    match v {
+        Value::None => J::Null,
+        Value::Str(s) => J::from(&**s),
+        Value::Int(i) => J::from(*i),
+        Value::Float(f) => J::from(*f),
+        Value::Bool(b) => J::from(*b),
+        Value::Json(r) => serde_json::from_str(r.get()).unwrap_or(J::Null),
+        Value::Bytes(b) => J::from(hex(b)),
+    }
+}
+
+#[must_use]
+pub fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// The reverse of `hex`.
+///
+/// # Errors
+/// Odd length or a non-hex digit.
+pub fn unhex(s: &str) -> Result<Vec<u8>, String> {
+    if !s.len().is_multiple_of(2) {
+        return Err("hex text of odd length".into());
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| {
+            u8::from_str_radix(&s[i..i + 2], 16).map_err(|_| format!("bad hex {:?}", &s[i..i + 2]))
+        })
+        .collect()
+}
+
+/// A value from JSON input. Without `ty`: string → string, integer → int,
+/// other number → float, bool, null → none, array/object → json.
+/// `ty` forces one: `string`, `int`, `float`, `bool`, `json` (any JSON),
+/// `bytes` (hex string), `none`.
+///
+/// # Errors
+/// `ty` does not match the JSON, or is unknown.
+pub fn parse_value(v: &J, ty: Option<&str>) -> Result<Value, String> {
+    let bad = |t: &str| format!("value {v} is not a valid {t}");
+    Ok(match (ty, v) {
+        (None | Some("none"), J::Null) => Value::None,
+        (None | Some("string"), J::String(s)) => Value::str(s),
+        (None | Some("bool"), J::Bool(b)) => Value::Bool(*b),
+        (None | Some("int"), J::Number(n)) if n.is_i64() => Value::Int(n.as_i64().expect("i64")),
+        (None | Some("float"), J::Number(n)) => {
+            Value::float(n.as_f64().ok_or_else(|| bad("float"))?).map_err(|e| e.to_string())?
+        }
+        (None, J::Array(_) | J::Object(_)) | (Some("json"), _) => {
+            Value::json(&v.to_string()).map_err(|e| e.to_string())?
+        }
+        (Some("bytes"), J::String(s)) => Value::Bytes(unhex(s)?.into()),
+        (Some(t @ ("none" | "string" | "bool" | "int" | "float" | "bytes")), _) => {
+            return Err(bad(t));
+        }
+        (Some(t), _) => {
+            return Err(format!(
+                "unknown value type {t:?} (want string, int, float, bool, json, bytes or none)"
+            ));
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values() {
+        let cases = [
+            (json!("a"), None, Value::str("a")),
+            (json!(3), None, Value::Int(3)),
+            (json!(1.5), None, Value::Float(1.5)),
+            (json!(3), Some("float"), Value::Float(3.0)),
+            (json!(null), None, Value::None),
+            (
+                json!("6869"),
+                Some("bytes"),
+                Value::Bytes(b"hi".to_vec().into()),
+            ),
+            (json!("x"), Some("json"), Value::json("\"x\"").unwrap()),
+        ];
+        for (j, t, want) in cases {
+            let got = parse_value(&j, t).unwrap();
+            assert_eq!(got, want);
+            if t != Some("float") {
+                assert_eq!(value(&got), if t == Some("json") { json!("x") } else { j });
+            }
+        }
+        assert!(parse_value(&json!({"a": 1}), None).unwrap().kind() == "json");
+        assert!(parse_value(&json!("x"), Some("int")).is_err());
+        assert!(parse_value(&json!(1), Some("nope")).is_err());
+        assert!(unhex("abc").is_err() && unhex("zz").is_err());
+    }
+}

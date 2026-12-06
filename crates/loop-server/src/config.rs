@@ -30,6 +30,8 @@ pub struct Config {
     pub scheduler: Scheduler,
     pub events: Events,
     pub unix: Unix,
+    pub http: Http,
+    pub auth: Auth,
     pub log: Log,
     pub metrics: Metrics,
 }
@@ -67,6 +69,74 @@ impl Default for Unix {
             max_frame_bytes: 16 << 20,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Http {
+    /// `host:port`; empty = HTTP off. Without `[[auth.tokens]]` only a
+    /// loopback address is allowed.
+    pub listen: String,
+    pub body_max_bytes: u32,
+    pub header_max_bytes: u32,
+    pub header_read_timeout_ms: u64,
+    /// Request/response routes only (not streams).
+    pub request_timeout_ms: u64,
+    pub max_connections: u32,
+    /// Request/response routes in progress; more get 503 OVERLOADED.
+    pub max_concurrent_requests: u32,
+    /// Open event streams (SSE); more get 503 OVERLOADED.
+    pub max_streams: u32,
+    pub http2_max_concurrent_streams: u32,
+    pub sse_keepalive_secs: u64,
+    pub sse_retry_ms: u64,
+    /// How long an `Idempotency-Key` response is kept.
+    pub idempotency_ttl_secs: u64,
+    /// Serve `/metrics` without a token.
+    pub metrics_public: bool,
+}
+
+impl Default for Http {
+    fn default() -> Self {
+        Self {
+            listen: "127.0.0.1:7170".into(),
+            body_max_bytes: 8 << 20,
+            header_max_bytes: 16 << 10,
+            header_read_timeout_ms: 10_000,
+            request_timeout_ms: 30_000,
+            max_connections: 10_000,
+            max_concurrent_requests: 1024,
+            max_streams: 1000,
+            http2_max_concurrent_streams: 100,
+            sse_keepalive_secs: 15,
+            sse_retry_ms: 3000,
+            idempotency_ttl_secs: 86_400,
+            metrics_public: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Auth {
+    /// Empty: no token needed (only allowed with a loopback `http.listen`).
+    pub tokens: Vec<Token>,
+}
+
+/// One accepted token (`loop token create` prints these lines).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Token {
+    pub name: String,
+    /// Lowercase hex sha256 of the token.
+    pub sha256: String,
+    /// `read`, `write`, `admin`, each optionally `:<key prefix>`.
+    pub scopes: Vec<String>,
+    /// Requests per second (0 = unlimited), with bursts up to `burst`.
+    #[serde(default)]
+    pub rate_per_sec: u32,
+    #[serde(default)]
+    pub burst: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -344,6 +414,8 @@ const SECTIONS: &[&str] = &[
     "scheduler",
     "events",
     "unix",
+    "http",
+    "auth",
     "log",
     "metrics",
 ];
@@ -444,6 +516,33 @@ impl Config {
         }
         if self.storage.wal_segment_bytes < 1 << 20 {
             return bad("storage.wal_segment_bytes: must be at least 1 MiB".into());
+        }
+        if !self.http.listen.is_empty() {
+            let addr: std::net::SocketAddr = self.http.listen.parse().map_err(|e| {
+                ConfigError::Invalid(format!("http.listen: {:?}: {e}", self.http.listen))
+            })?;
+            if self.auth.tokens.is_empty() && !addr.ip().is_loopback() {
+                return bad(format!(
+                    "http.listen: {addr} is not a loopback address; add [[auth.tokens]] (see `loop token create`) first"
+                ));
+            }
+        }
+        for t in &self.auth.tokens {
+            if t.sha256.len() != 64
+                || !t
+                    .sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            {
+                return bad(format!(
+                    "auth.tokens {:?}: sha256 must be 64 lowercase hex digits",
+                    t.name
+                ));
+            }
+            for sc in &t.scopes {
+                crate::tokens::check_scope(sc)
+                    .map_err(|e| ConfigError::Invalid(format!("auth.tokens {:?}: {e}", t.name)))?;
+            }
         }
         if self.durability.flush_interval_ms == 0 {
             return bad("durability.flush_interval_ms: must be at least 1".into());

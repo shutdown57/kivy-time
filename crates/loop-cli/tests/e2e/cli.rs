@@ -23,6 +23,8 @@ impl Server {
             format!("unix.path=\"{}\"", d.join("s.sock").display()),
             "--set".into(),
             "storage.shards=2".into(),
+            "--set".into(),
+            "http.listen=\"\"".into(),
         ];
         for e in extra {
             args.extend(["--set".to_owned(), (*e).to_owned()]);

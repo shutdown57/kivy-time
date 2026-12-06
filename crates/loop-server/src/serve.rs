@@ -70,12 +70,28 @@ pub fn serve(
         let db = Arc::new(db);
         let path = unix::socket_path(cfg, env);
         let listener = unix::bind(&path, &cfg.unix).map_err(|err| ServeError::Bind { path: path.display().to_string(), err })?;
-        tracing::info!(socket = %path.display(), shards = db.shards(), "loop is ready");
+        let tcp = if cfg.http.listen.is_empty() {
+            None
+        } else {
+            let l = tokio::net::TcpListener::bind(&cfg.http.listen)
+                .await
+                .map_err(|err| ServeError::Bind { path: cfg.http.listen.clone(), err })?;
+            Some(l)
+        };
+        let metrics = if cfg.metrics.enabled {
+            crate::metrics::install().map_err(|e| tracing::warn!("metrics: {e}")).ok()
+        } else {
+            None
+        };
+        tracing::info!(socket = %path.display(), http = %cfg.http.listen, shards = db.shards(), "loop is ready");
         notify(env, "READY=1");
 
         let (stop_tx, stop_rx) = watch::channel(false);
+        let grace = Duration::from_millis(cfg.server.shutdown_timeout_ms);
         let ctx = Arc::new(unix::Ctx::new(db.clone(), cfg));
-        let server = tokio::spawn(unix::run(listener, ctx, stop_rx));
+        let unix_task = tokio::spawn(unix::run(listener, ctx, stop_rx.clone()));
+        let app = crate::http::App::new(db.clone(), cfg, stop_rx.clone(), metrics);
+        let http_task = tcp.map(|l| tokio::spawn(crate::http::run(l, app.clone(), stop_rx, grace)));
         let watchdog = env
             .get("WATCHDOG_USEC")
             .and_then(|v| v.parse::<u64>().ok())
@@ -89,10 +105,13 @@ pub fn serve(
                 _ = term.recv() => break,
                 _ = int.recv() => break,
                 _ = hup.recv() => match reload() {
-                    Ok(new) => match log.set_filter(&new.log.level) {
-                        Ok(()) => tracing::info!(level = %new.log.level, "configuration reloaded (log filter); other settings need a restart"),
-                        Err(e) => tracing::warn!("reload: {e}"),
-                    },
+                    Ok(new) => {
+                        app.reload(&new);
+                        match log.set_filter(&new.log.level) {
+                            Ok(()) => tracing::info!(level = %new.log.level, tokens = new.auth.tokens.len(), "configuration reloaded (log filter, tokens); other settings need a restart"),
+                            Err(e) => tracing::warn!("reload: {e}"),
+                        }
+                    }
                     Err(e) => tracing::warn!("reload: {e}"),
                 },
                 _ = tick.tick(), if watchdog.is_some() => notify(env, "WATCHDOG=1"),
@@ -101,8 +120,13 @@ pub fn serve(
         tracing::info!("shutting down");
         notify(env, "STOPPING=1");
         let _ = stop_tx.send(true);
-        let grace = Duration::from_millis(cfg.server.shutdown_timeout_ms);
-        if tokio::time::timeout(grace, server).await.is_err() {
+        let drained = async {
+            let _ = unix_task.await;
+            if let Some(h) = http_task {
+                let _ = h.await;
+            }
+        };
+        if tokio::time::timeout(grace + Duration::from_secs(1), drained).await.is_err() {
             tracing::warn!("connections did not drain within {grace:?}; closing");
         }
         let _ = std::fs::remove_file(&path);
