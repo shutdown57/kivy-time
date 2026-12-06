@@ -225,6 +225,7 @@ fn responses_roundtrip() {
             server_version: "1".into(),
         },
         Response::Error(WireError::new(Code::Timeout, "slow")),
+        Response::Revs(vec![1, 2]),
     ];
     for r in &resps {
         let f = split(&r.encode(77), DEFAULT_MAX_FRAME).unwrap();

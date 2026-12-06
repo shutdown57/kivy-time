@@ -67,8 +67,12 @@ struct Shard {
     reader: Reader,
     durability: Durability,
     prio: Arc<Mutex<Vec<Request>>>,
+    /// `Db::snapshot` callers waiting for the writer.
+    snaps: Arc<SnapLane>,
     thread: Option<JoinHandle<()>>,
 }
+
+type SnapLane = Mutex<Vec<oneshot::Sender<Result<u64, Error>>>>;
 
 /// An open database: all shards of one data directory.
 #[derive(Debug)]
@@ -122,16 +126,18 @@ impl Db {
             let (tx, rx) = mpsc::channel(cfg.queue);
             let (reader, durability) = (store.reader(), store.durability());
             let prio = Arc::new(Mutex::new(Vec::new()));
-            let (batch_max, p, w) = (cfg.batch_max, prio.clone(), wake.clone());
+            let snaps = Arc::new(Mutex::new(Vec::new()));
+            let (batch_max, p, sn, w) = (cfg.batch_max, prio.clone(), snaps.clone(), wake.clone());
             let thread = std::thread::Builder::new()
                 .name(format!("loop-writer-{i}"))
-                .spawn(move || writer(store, rx, &p, w.as_deref(), batch_max))
+                .spawn(move || writer(store, rx, &p, &sn, w.as_deref(), batch_max))
                 .expect("spawn writer thread");
             out.push(Shard {
                 tx: Some(tx),
                 reader,
                 durability,
                 prio,
+                snaps,
                 thread: Some(thread),
             });
             reports.push(report);
@@ -161,6 +167,62 @@ impl Db {
             );
         }
         Ok((db, reports))
+    }
+
+    /// Waits until everything written so far is on stable storage.
+    ///
+    /// # Errors
+    /// `Unavailable` when an fsync failed.
+    pub async fn flush(&self) -> Result<(), Error> {
+        let mut waits = Vec::new();
+        for s in &self.shards {
+            let (tx, rx) = oneshot::channel();
+            s.durability.on_durable(
+                s.reader.load().rev(),
+                Box::new(move |r| {
+                    let _ = tx.send(r);
+                }),
+            );
+            waits.push(rx);
+        }
+        for w in waits {
+            w.await
+                .map_err(|_| Error::Unavailable("shard closed".into()))??;
+        }
+        Ok(())
+    }
+
+    /// Writes a snapshot of every shard now (and applies WAL retention).
+    /// Returns each shard's snapshot rev.
+    ///
+    /// # Errors
+    /// `Unavailable` when a snapshot failed.
+    pub async fn snapshot(&self) -> Result<Vec<u64>, Error> {
+        let mut waits = Vec::new();
+        for s in &self.shards {
+            let (tx, rx) = oneshot::channel();
+            s.snaps.lock().expect("snap lane").push(tx);
+            // Wakes the writer; it takes the lane after this batch.
+            let nudge = Request {
+                ops: vec![],
+                durability: DurabilityMode::Async,
+                reply: oneshot::channel().0,
+            };
+            s.tx.as_ref()
+                .expect("open")
+                .send(nudge)
+                .await
+                .map_err(|_| Error::Unavailable("shard closed".into()))?;
+            waits.push(rx);
+        }
+        let mut revs = Vec::new();
+        for w in waits {
+            revs.push(
+                w.await
+                    .map_err(|_| Error::Unavailable("shard closed".into()))??,
+            );
+        }
+        Ok(revs)
     }
 
     #[must_use]
@@ -404,6 +466,7 @@ fn writer(
     mut store: Store,
     mut rx: mpsc::Receiver<Request>,
     prio: &Mutex<Vec<Request>>,
+    snaps: &SnapLane,
     wake: Option<&Wake>,
     batch_max: usize,
 ) {
@@ -445,6 +508,15 @@ fn writer(
                 );
             } else {
                 let _ = r.reply.send(res);
+            }
+        }
+        let waiting = std::mem::take(&mut *snaps.lock().expect("snap lane"));
+        if !waiting.is_empty() {
+            let r = store
+                .snapshot_now()
+                .map_err(|e| Error::Unavailable(format!("snapshot failed: {e}")));
+            for w in waiting {
+                let _ = w.send(r.clone());
             }
         }
     }

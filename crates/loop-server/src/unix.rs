@@ -478,6 +478,11 @@ async fn handle(ctx: &Ctx, id: u32, req: Request, tx: &Tx, credit: Option<Arc<Se
             .dlq_apply(&name, &ids, action)
             .await
             .map_or_else(|e| err(&e), Response::Count),
+        Request::Flush => db
+            .flush()
+            .await
+            .map_or_else(|e| err(&e), |()| Response::Bool(true)),
+        Request::Snapshot => db.snapshot().await.map_or_else(|e| err(&e), Response::Revs),
         Request::Hello(_) | Request::Credit { .. } | Request::Cancel => {
             unreachable!("handled by the connection")
         }

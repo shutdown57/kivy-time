@@ -19,6 +19,9 @@ loop-proto = { path = "crates/loop-proto" }
 loop-client = { path = "crates/loop-client" }
 anyhow = "1"
 clap = { version = "4.6", features = ["derive", "env"] }
+clap_complete = { version = "4.6.12", features = ["unstable-dynamic"] }
+clap_mangen = "0.3.4"
+sha2 = "0.11.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 imbl = { version = "7", features = ["triomphe"] }

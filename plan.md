@@ -706,7 +706,18 @@ loop set|append|get|history|del|cas|exists|at|range|next|keys|defer|watch|ack|na
   - `loop-client/tests/client.rs`: requests and error codes, 2000 calls pipelined at once, watch, exact credit accounting, req_id reuse, Cancel/End, oversized frame, missing Hello, connection limit, graceful drain
   - `loop-cli/tests/e2e/cli.rs`: every data command and exit codes 0/2/3/4/5/6. Exit 7 (timeout) is untested.
 - Mutation check: a server that doesn't consume credit fails the flow-control test.
-- **P8b (next)**: `token create`, `completions`, `man`, CLI profiles (`cli.toml`), `admin {flush, compact, snapshot, backup, restore, export, import, stats, info}` (several of them depend on P13), dynamic key completion.
+
+**Built in P8b (rev 3): tokens, completion, man, profiles, online admin.**
+- `loop token create [--name] [--scopes read,write,admin[:prefix]]` prints the token and an `[[auth.tokens]]` snippet holding its sha256. The format code lives in `loop-server/src/tokens.rs` (`generate`, `well_formed`, `hash`, `check_scope`) so that P9 can reuse it.
+  - The checksum is **crc32c** (already a dependency) instead of crc32.
+  - New dependency: `sha2`.
+- `loop completions <shell>` prints the `clap_complete::CompleteEnv` registration script (it re-runs itself with `COMPLETE=<shell>`). Key arguments complete dynamically from the running server: the default socket and profile, a 1 s limit, 200 keys at most.
+- `loop man` prints loop(1); `loop man --dir D` writes one page per command (`clap_mangen`).
+- Profiles in `cli.toml` (`--profile` / `$LOOP_PROFILE`, else `default`). Order: command-line flag, then profile, then default. The CLI never prints colour, so `NO_COLOR` holds trivially.
+- `admin flush` (`Db::flush`: waits on `on_durable` for each shard's current rev) and `admin snapshot` (`Db::snapshot`: a per-shard request lane taken by the writer after its batch, which calls `snapshot_now`) as protocol kinds 23 and 24. `admin stats` and `admin info` use `Stats` plus the handshake's `Welcome`.
+- **Not separate commands:** `compact` (for the memory engine a snapshot already compacts; fjall compaction comes with P12). `backup`, `restore`, `export`, `import` and `migrate` stay in P13.
+- `loop man | head` and similar exit quietly on a broken pipe.
+- New doc: docs/cli.md. The e2e test covers online admin, tokens, completion (script and server-backed key completion), man and profile precedence.
 
 ### P9: HTTP API (`http/`)
 **Server setup:**

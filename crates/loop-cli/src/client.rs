@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{Args, Subcommand, ValueEnum};
+use clap_complete::engine::{ArgValueCompleter, CompletionCandidate};
 use jiff::tz::TimeZone;
 use loop_client::{Client, ClientError, Code, Durability, Response, WireError};
 use loop_core::schedule::{CatchUp, Limits, ScheduleSpec};
@@ -16,22 +17,27 @@ use loop_core::{
 use loop_server::config::Env;
 use serde_json::{Value as J, json};
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum OutFmt {
     Text,
     Json,
     Jsonl,
 }
 
-/// Flags shared by every server command.
-#[derive(Args, Debug)]
+/// Flags shared by every server command. Unset ones come from the CLI
+/// profile (`profile.rs`), then the defaults.
+#[derive(Args, Debug, Default)]
 pub struct Global {
-    /// Output format.
-    #[arg(short = 'o', long = "output", global = true, default_value = "text")]
-    pub output: OutFmt,
-    /// Time output format (see `loop time convert --time-format all now`).
-    #[arg(long, global = true, default_value = "rfc3339")]
-    pub time_format: String,
+    /// Profile from ~/.config/loop/cli.toml (or set `LOOP_PROFILE`). Default: `default`.
+    #[arg(long, global = true)]
+    pub profile: Option<String>,
+    /// Output format [default: text].
+    #[arg(short = 'o', long = "output", global = true)]
+    pub output: Option<OutFmt>,
+    /// Time output format (see `loop time convert --time-format all now`) [default: rfc3339].
+    #[arg(long, global = true)]
+    pub time_format: Option<String>,
     /// Zone for time input and output. Default: the system zone.
     #[arg(long, global = true)]
     pub tz: Option<String>,
@@ -41,9 +47,37 @@ pub struct Global {
     /// File holding the access token (or set `LOOP_TOKEN`).
     #[arg(long, global = true)]
     pub token_file: Option<PathBuf>,
-    /// Give up after this long (`30s`, `2m`); streams are not limited.
-    #[arg(long, global = true, default_value = "30s")]
+    /// Give up after this long (`30s`, `2m`); streams are not limited [default: 30s].
+    #[arg(long, global = true)]
+    pub timeout: Option<String>,
+}
+
+/// `Global` with the profile and defaults applied.
+#[derive(Debug)]
+pub struct Settings {
+    pub output: OutFmt,
+    pub time_format: String,
+    pub tz: Option<String>,
+    pub socket: Option<PathBuf>,
+    pub token_file: Option<PathBuf>,
     pub timeout: String,
+}
+
+impl Global {
+    fn settings(self, env: &Env) -> anyhow::Result<Settings> {
+        let p = crate::profile::load(self.profile.as_deref(), env)?;
+        Ok(Settings {
+            output: self.output.or(p.output).unwrap_or(OutFmt::Text),
+            time_format: self
+                .time_format
+                .or(p.time_format)
+                .unwrap_or_else(|| "rfc3339".into()),
+            tz: self.tz.or(p.tz),
+            socket: self.socket.or(p.socket),
+            token_file: self.token_file.or(p.token_file),
+            timeout: self.timeout.or(p.timeout).unwrap_or_else(|| "30s".into()),
+        })
+    }
 }
 
 #[derive(Args, Debug, Default)]
@@ -131,6 +165,7 @@ pub enum DataCmd {
     Health,
     /// Write a key's entry at TIME (`2026-12-10T15:00:00Z`, `+10m`, `in 2h`, epoch numbers).
     Set {
+        #[arg(add = ArgValueCompleter::new(complete_keys))]
         key: String,
         time: String,
         #[command(flatten)]
@@ -145,6 +180,7 @@ pub enum DataCmd {
     },
     /// Add an entry to a history key (created when missing).
     Append {
+        #[arg(add = ArgValueCompleter::new(complete_keys))]
         key: String,
         time: String,
         #[command(flatten)]
@@ -153,9 +189,13 @@ pub enum DataCmd {
         fire: bool,
     },
     /// Show a key and its latest entry.
-    Get { key: String },
+    Get {
+        #[arg(add = ArgValueCompleter::new(complete_keys))]
+        key: String,
+    },
     /// List a history key's entries.
     History {
+        #[arg(add = ArgValueCompleter::new(complete_keys))]
         key: String,
         #[arg(long)]
         from: Option<String>,
@@ -168,9 +208,13 @@ pub enum DataCmd {
         reverse: bool,
     },
     /// Delete a key.
-    Del { key: String },
+    Del {
+        #[arg(add = ArgValueCompleter::new(complete_keys))]
+        key: String,
+    },
     /// Set only if the key's mod_rev is REV (0: only if it does not exist). Exit 4 otherwise.
     Cas {
+        #[arg(add = ArgValueCompleter::new(complete_keys))]
         key: String,
         time: String,
         #[arg(long)]
@@ -181,7 +225,10 @@ pub enum DataCmd {
         fire: bool,
     },
     /// Exit 0 when the key exists, 3 when not.
-    Exists { key: String },
+    Exists {
+        #[arg(add = ArgValueCompleter::new(complete_keys))]
+        key: String,
+    },
     /// Entries in the span TIME names (`2026-12-10` = that whole day).
     At {
         time: String,
@@ -208,10 +255,15 @@ pub enum DataCmd {
         limit: u32,
     },
     /// Move a key's pending entry to TIME.
-    Defer { key: String, time: String },
+    Defer {
+        #[arg(add = ArgValueCompleter::new(complete_keys))]
+        key: String,
+        time: String,
+    },
     /// Print due events as they fire.
     Watch {
         /// Only this key.
+        #[arg(add = ArgValueCompleter::new(complete_keys))]
         key: Option<String>,
         /// Keys starting with this.
         #[arg(long, conflicts_with = "key")]
@@ -317,8 +369,8 @@ fn id(s: &str) -> anyhow::Result<EventId> {
     s.parse().map_err(usage)
 }
 
-struct Ctx {
-    g: Global,
+pub struct Ctx {
+    g: Settings,
     tz: TimeZone,
     fmt: Format,
     now: Nanos,
@@ -532,7 +584,7 @@ fn tz_name(cx: &Ctx) -> String {
         .unwrap_or_else(|| "UTC".into())
 }
 
-fn socket(g: &Global, env: &Env) -> anyhow::Result<PathBuf> {
+fn socket(g: &Settings, env: &Env) -> anyhow::Result<PathBuf> {
     if let Some(s) = &g.socket {
         return Ok(s.clone());
     }
@@ -548,7 +600,7 @@ fn socket(g: &Global, env: &Env) -> anyhow::Result<PathBuf> {
     Ok(loop_server::unix::socket_path(&cfg, env))
 }
 
-fn token(g: &Global, env: &Env) -> anyhow::Result<Option<String>> {
+fn token(g: &Settings, env: &Env) -> anyhow::Result<Option<String>> {
     if let Some(p) = &g.token_file {
         return Ok(Some(std::fs::read_to_string(p)?.trim().to_owned()));
     }
@@ -559,7 +611,22 @@ fn token(g: &Global, env: &Env) -> anyhow::Result<Option<String>> {
 ///
 /// # Errors
 /// Bad input (`Usage`, time errors), or the server's error (`ClientError`).
-pub fn run(g: Global, cmd: DataCmd, env: &Env) -> anyhow::Result<()> {
+pub fn data(g: Global, cmd: DataCmd, env: &Env) -> anyhow::Result<()> {
+    let streaming = matches!(cmd, DataCmd::Watch { .. });
+    run(g, env, streaming, async move |cx, c| exec(cx, c, cmd).await)
+}
+
+/// Connects (within `--timeout`, unless `streaming`) and runs `f`.
+///
+/// # Errors
+/// Bad flags, connecting failed, or `f` failed.
+pub fn run(
+    g: Global,
+    env: &Env,
+    streaming: bool,
+    f: impl AsyncFnOnce(&Ctx, &Client) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let g = g.settings(env)?;
     let tz = match &g.tz {
         Some(n) => TimeZone::get(n)?,
         None => TimeZone::system(),
@@ -568,7 +635,6 @@ pub fn run(g: Global, cmd: DataCmd, env: &Env) -> anyhow::Result<()> {
     let limit = dur(&g.timeout)?;
     let path = socket(&g, env)?;
     let tok = token(&g, env)?;
-    let streaming = matches!(cmd, DataCmd::Watch { .. });
     let cx = Ctx {
         g,
         tz,
@@ -585,7 +651,7 @@ pub fn run(g: Global, cmd: DataCmd, env: &Env) -> anyhow::Result<()> {
                     .context(format!("connecting to {}", path.display())),
                 e => e.into(),
             })?;
-            exec(&cx, &c, cmd).await
+            f(&cx, &c).await
         };
         if streaming {
             work.await
@@ -848,6 +914,99 @@ async fn exec(cx: &Ctx, c: &Client, cmd: DataCmd) -> anyhow::Result<()> {
         DataCmd::Subs { cmd } => subs(cx, c, cmd).await?,
     }
     Ok(())
+}
+
+/// Shell completion of key names: asks the server (default socket / profile)
+/// for keys starting with what is typed. Nothing when it is not reachable.
+#[must_use]
+pub fn complete_keys(current: &std::ffi::OsStr) -> Vec<CompletionCandidate> {
+    let Some(prefix) = current.to_str() else {
+        return vec![];
+    };
+    let env: Env = std::env::vars().collect();
+    let Ok(g) = Global::default().settings(&env) else {
+        return vec![];
+    };
+    let (Ok(path), Ok(tok)) = (socket(&g, &env), token(&g, &env)) else {
+        return vec![];
+    };
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return vec![];
+    };
+    rt.block_on(async {
+        let ask = async {
+            let c = Client::connect(&path, tok).await.ok()?;
+            c.keys(prefix, None, 200).await.ok()
+        };
+        let keys = tokio::time::timeout(Duration::from_secs(1), ask)
+            .await
+            .ok()
+            .flatten();
+        keys.map(|(ks, _)| ks.iter().map(|k| CompletionCandidate::new(&**k)).collect())
+            .unwrap_or_default()
+    })
+}
+
+/// Admin commands that need the running server.
+#[derive(Subcommand, Debug)]
+pub enum AdminOnline {
+    /// Wait until every write so far is on stable storage.
+    Flush,
+    /// Write a snapshot of every shard now; old WAL segments are then removed.
+    Snapshot,
+    /// Key, entry and pending counts.
+    Stats,
+    /// Server version, protocol limits and counts.
+    Info,
+}
+
+/// Runs an `admin` command against the server.
+///
+/// # Errors
+/// See `run`.
+pub fn admin(g: Global, cmd: AdminOnline, env: &Env) -> anyhow::Result<()> {
+    run(g, env, false, async move |cx, c| {
+        match cmd {
+            AdminOnline::Flush => {
+                c.flush().await?;
+                cx.one(json!({"flushed": true}), || "flushed".into());
+            }
+            AdminOnline::Snapshot => {
+                let revs = c.snapshot().await?;
+                cx.one(json!({"revs": revs}), || {
+                    format!("snapshot written for {} shards (revs {revs:?})", revs.len())
+                });
+            }
+            AdminOnline::Stats | AdminOnline::Info => {
+                let s = c.stats().await?;
+                let mut j = json!({"rev": s.rev, "keys": s.keys, "entries": s.entries, "pending": s.pending});
+                if matches!(cmd, AdminOnline::Info) {
+                    let w = c.welcome();
+                    j["server_version"] = json!(w.server_version);
+                    j["protocol"] = json!(w.ver);
+                    j["max_frame"] = json!(w.max_frame);
+                    j["key_max"] = json!(w.key_max);
+                    j["value_max"] = json!(w.value_max);
+                }
+                cx.one(j.clone(), || {
+                    let o = j.as_object().expect("object");
+                    o.iter()
+                        .map(|(k, v)| {
+                            format!(
+                                "{k:<15} {}",
+                                v.as_str().map_or_else(|| v.to_string(), str::to_owned)
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                });
+            }
+        }
+        Ok(())
+    })
 }
 
 /// `exists` found nothing (exit 3, no message).

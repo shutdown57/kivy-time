@@ -449,6 +449,25 @@ impl Client {
         events(self.call(&Request::Dlq { name: name.into() }).await?)
     }
 
+    /// Waits until every write so far is durable.
+    ///
+    /// # Errors
+    /// See `call`.
+    pub async fn flush(&self) -> Result<()> {
+        self.call(&Request::Flush).await.map(drop)
+    }
+
+    /// Snapshots every shard now; one rev per shard.
+    ///
+    /// # Errors
+    /// See `call`.
+    pub async fn snapshot(&self) -> Result<Vec<u64>> {
+        match self.call(&Request::Snapshot).await? {
+            Response::Revs(v) => Ok(v),
+            r => Err(unexpected(&r)),
+        }
+    }
+
     /// # Errors
     /// See `call`.
     pub async fn dlq_apply(&self, name: &str, ids: Vec<EventId>, action: DlqAction) -> Result<u64> {

@@ -269,6 +269,86 @@ fn every_command_and_exit_code() {
 }
 
 #[test]
+fn admin_tokens_completions_profiles() {
+    let s = Server::start(&[]);
+    s.ok(&["set", "jobs/a", "+1h"]);
+    s.ok(&["set", "jobs/b", "+1h"]);
+    s.ok(&["set", "other", "+1h"]);
+
+    // Online admin.
+    assert_eq!(s.json(&["admin", "flush"])["flushed"], true);
+    assert_eq!(
+        s.json(&["admin", "snapshot"])["revs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(
+        std::fs::read_dir(s.dir.path().join("data/shard-0/snap"))
+            .unwrap()
+            .next()
+            .is_some()
+    );
+    assert_eq!(s.json(&["admin", "stats"])["keys"], 3);
+    assert_eq!(s.json(&["admin", "info"])["protocol"], 1);
+
+    // Tokens: shape + config snippet; bad scope is a usage error.
+    let out = s.ok(&[
+        "token",
+        "create",
+        "--name",
+        "ci",
+        "--scopes",
+        "read,write:jobs/",
+    ]);
+    let tok = out.lines().next().unwrap();
+    assert!(loop_server::tokens::well_formed(tok), "{tok}");
+    assert!(out.contains(&format!("sha256 = \"{}\"", loop_server::tokens::hash(tok))));
+    assert_eq!(s.run(&["token", "create", "--scopes", "root"]).0, 2);
+
+    // Completion script, man pages, dynamic key completion (asks the server).
+    assert!(
+        s.ok(&["completions", "bash"])
+            .contains("_clap_complete_loop")
+    );
+    assert!(s.ok(&["man"]).contains(".TH loop 1"));
+    let o = Command::new(BIN)
+        .args(["--", "loop", "get", "jobs/"])
+        .env("HOME", s.dir.path())
+        .env("LOOP_SOCKET", s.sock())
+        .env("COMPLETE", "bash")
+        .env("_CLAP_COMPLETE_INDEX", "2")
+        .env("_CLAP_COMPLETE_COMP_TYPE", "9")
+        .env("_CLAP_COMPLETE_SPACE", "true")
+        .env("_CLAP_IFS", "\n")
+        .output()
+        .unwrap();
+    let got = String::from_utf8(o.stdout).unwrap();
+    assert_eq!(
+        got.split_whitespace().collect::<Vec<_>>(),
+        ["jobs/a", "jobs/b"],
+        "{got:?}"
+    );
+
+    // Profiles: default applies, a named one overrides, flags override both.
+    let cfg = s.dir.path().join(".config/loop");
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::write(
+        cfg.join("cli.toml"),
+        "[profiles.default]\noutput = \"jsonl\"\n[profiles.t]\noutput = \"text\"\n",
+    )
+    .unwrap();
+    assert!(s.ok(&["keys", "jobs/"]).starts_with("\"jobs/a\""));
+    assert!(
+        s.ok(&["--profile", "t", "keys", "jobs/"])
+            .starts_with("jobs/a")
+    );
+    assert!(s.ok(&["keys", "jobs/", "-o", "text"]).starts_with("jobs/a"));
+    assert_eq!(s.run(&["--profile", "nope", "keys"]).0, 2);
+}
+
+#[test]
 fn refused_peer_exits_5() {
     let s = Server::start(&["unix.peer_uids=[4000000000]"]);
     let (c, _, err) = s.run(&["health"]);

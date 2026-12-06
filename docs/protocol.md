@@ -62,6 +62,8 @@ Many requests can be in flight on one connection. Responses come back in any ord
 | 11 | `Credit { n }` | none |
 | 12 | `Cancel` | `End` |
 | 13–22 | `SubCreate`, `SubDelete`, `SubList`, `SubInfo`, `Fetch`, `Ack`, `Nack`, `Claim`, `Dlq`, `DlqApply` | `Bool` (142), `Subs` (140), `SubInfo` (141), `Events` (139), `Count` (143) |
+| 23 | `Flush` (wait until all writes so far are durable) | `Bool(true)` |
+| 24 | `Snapshot` (snapshot every shard now) | `Revs` (146): one rev per shard |
 
 Any request can instead be answered by `Error` (145): `{ code u16, message str, details str }`. `details` is reserved and empty.
 

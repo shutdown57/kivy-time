@@ -263,6 +263,10 @@ pub enum Request {
         ids: Vec<EventId>,
         action: DlqAction,
     },
+    /// Wait until every write so far is durable (answered with `Bool(true)`).
+    Flush,
+    /// Snapshot every shard now (answered with `Revs`).
+    Snapshot,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -298,6 +302,8 @@ pub enum Response {
         server_version: String,
     },
     Error(WireError),
+    /// One rev per shard.
+    Revs(Vec<u64>),
 }
 
 // ---- kinds ----
@@ -325,6 +331,8 @@ mod kind {
     pub const CLAIM: u8 = 20;
     pub const DLQ: u8 = 21;
     pub const DLQ_APPLY: u8 = 22;
+    pub const FLUSH: u8 = 23;
+    pub const SNAPSHOT: u8 = 24;
 
     pub const WELCOME: u8 = 128;
     pub const RESULTS: u8 = 129;
@@ -344,6 +352,7 @@ mod kind {
     pub const COUNT: u8 = 143;
     pub const OK: u8 = 144;
     pub const ERROR: u8 = 145;
+    pub const REVS: u8 = 146;
 }
 
 /// A decoded frame header plus payload.
@@ -682,6 +691,8 @@ impl Request {
                     );
                 }),
             ),
+            Request::Flush => (kind::FLUSH, Box::new(|_| {})),
+            Request::Snapshot => (kind::SNAPSHOT, Box::new(|_| {})),
         };
         frame(k, req_id, body)
     }
@@ -792,9 +803,9 @@ fn get_error(d: &mut Dec<'_>) -> Result<WireError, DecodeError> {
     Ok(WireError { code, message })
 }
 
-fn get_list<T>(
-    d: &mut Dec<'_>,
-    mut f: impl FnMut(&mut Dec<'_>) -> Result<T, DecodeError>,
+fn get_list<'a, T>(
+    d: &mut Dec<'a>,
+    mut f: impl FnMut(&mut Dec<'a>) -> Result<T, DecodeError>,
 ) -> Result<Vec<T>, DecodeError> {
     let n = d.u32()? as usize;
     let mut v = Vec::with_capacity(n.min(1024));
@@ -910,6 +921,8 @@ fn decode_request(k: u8, d: &mut Dec<'_>) -> Result<Request, DecodeError> {
                 _ => return d.err("bad DLQ action"),
             },
         },
+        kind::FLUSH => Request::Flush,
+        kind::SNAPSHOT => Request::Snapshot,
         _ => return d.err("unknown request kind"),
     })
 }
@@ -1044,6 +1057,13 @@ impl Response {
                 (kind::OK, Box::new(move |b| put_str(b, server_version)))
             }
             Response::Error(e) => (kind::ERROR, Box::new(move |b| put_error(b, e))),
+            Response::Revs(v) => (
+                kind::REVS,
+                Box::new(move |b| {
+                    put_u32(b, len32(v.len()));
+                    v.iter().for_each(|r| put_u64(b, *r));
+                }),
+            ),
         };
         frame(k, req_id, body)
     }
@@ -1141,8 +1161,7 @@ fn decode_response(k: u8, d: &mut Dec<'_>) -> Result<Response, DecodeError> {
             },
         },
         kind::KEYS_PAGE => Response::Keys {
-            #[allow(clippy::redundant_closure_for_method_calls)] // the method's lifetime is too narrow
-            items: get_list(d, |d| d.key())?,
+            items: get_list(d, Dec::key)?,
             next: get_opt_string(d)?.map(Key::from),
         },
         kind::STATS_R => Response::Stats(Stats {
@@ -1173,6 +1192,7 @@ fn decode_response(k: u8, d: &mut Dec<'_>) -> Result<Response, DecodeError> {
             server_version: get_string(d)?,
         },
         kind::ERROR => Response::Error(get_error(d)?),
+        kind::REVS => Response::Revs(get_list(d, Dec::u64)?),
         _ => return d.err("unknown response kind"),
     })
 }

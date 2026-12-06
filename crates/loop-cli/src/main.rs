@@ -1,11 +1,12 @@
 //! `loop`: the command-line client and server entry point.
 
 mod client;
+mod profile;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use jiff::tz::TimeZone;
 use loop_core::time::{self, Format, Nanos, ParseOpts, Unit};
 use loop_server::config::{Config, ConfigError, Env, Sources};
@@ -43,7 +44,22 @@ enum Cmd {
         #[command(subcommand)]
         cmd: CronCmd,
     },
-    /// Offline maintenance of a data directory (the server must be stopped).
+    /// Access tokens.
+    Token {
+        #[command(subcommand)]
+        cmd: TokenCmd,
+    },
+    /// Print a shell completion script (with key-name completion from the server).
+    /// bash: `source <(loop completions bash)`; zsh: `source <(loop completions zsh)`;
+    /// fish: `loop completions fish | source`.
+    Completions { shell: Shell },
+    /// Print the man page (or write one page per command into --dir).
+    Man {
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// Maintenance: `verify` and `reshard` work on a stopped server's data
+    /// directory; the others ask the running server.
     Admin {
         #[command(subcommand)]
         cmd: AdminCmd,
@@ -68,7 +84,31 @@ enum CronCmd {
 }
 
 #[derive(Subcommand)]
+enum TokenCmd {
+    /// Print a new token and the config lines that accept it (only the hash is stored).
+    Create {
+        /// Name shown in logs and metrics.
+        #[arg(long, default_value = "default")]
+        name: String,
+        /// Comma-separated: read, write, admin; `read:jobs/` limits a scope to a key prefix.
+        #[arg(long, value_delimiter = ',', default_value = "read,write")]
+        scopes: Vec<String>,
+    },
+}
+
+#[derive(Copy, Clone, ValueEnum)]
+enum Shell {
+    Bash,
+    Zsh,
+    Fish,
+    Elvish,
+    Powershell,
+}
+
+#[derive(Subcommand)]
 enum AdminCmd {
+    #[command(flatten)]
+    Online(client::AdminOnline),
     /// Check snapshots and WAL checksums without changing anything.
     /// Exit code 1 when an error is found.
     Verify {
@@ -160,10 +200,21 @@ fn exit_code(e: &anyhow::Error) -> u8 {
 }
 
 fn main() -> ExitCode {
+    // Answers the shell's completion requests (`COMPLETE=<shell> loop ...`).
+    clap_complete::CompleteEnv::with_factory(Cli::command).complete();
     let cli = Cli::parse();
     let env: Env = std::env::vars().collect();
     match run(cli, &env) {
         Ok(()) => ExitCode::SUCCESS,
+        // `loop man | head`: the reader went away; not an error.
+        Err(e)
+            if e.chain().any(|c| {
+                c.downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe)
+            }) =>
+        {
+            ExitCode::SUCCESS
+        }
         Err(e) => {
             if !e.is::<client::Missing>() {
                 eprintln!("error: {e:#}");
@@ -189,7 +240,52 @@ fn run(cli: Cli, env: &Env) -> anyhow::Result<()> {
             };
             Ok(loop_server::serve::serve(&cfg, env, reload)?)
         }
-        Cmd::Data(cmd) => client::run(cli.global, *cmd, env),
+        Cmd::Data(cmd) => client::data(cli.global, *cmd, env),
+        Cmd::Admin {
+            cmd: AdminCmd::Online(cmd),
+        } => client::admin(cli.global, cmd, env),
+        Cmd::Token {
+            cmd: TokenCmd::Create { name, scopes },
+        } => {
+            for s in &scopes {
+                loop_server::tokens::check_scope(s).map_err(client::Usage)?;
+            }
+            let t = loop_server::tokens::generate();
+            println!("{t}\n");
+            println!("# Add to loop.toml (the token itself is not stored; keep it safe):");
+            println!(
+                "[[auth.tokens]]\nname = {name:?}\nsha256 = \"{}\"\nscopes = {scopes:?}",
+                loop_server::tokens::hash(&t)
+            );
+            Ok(())
+        }
+        Cmd::Completions { shell } => {
+            let name = match shell {
+                Shell::Bash => "bash",
+                Shell::Zsh => "zsh",
+                Shell::Fish => "fish",
+                Shell::Elvish => "elvish",
+                Shell::Powershell => "powershell",
+            };
+            // The registration script CompleteEnv prints for COMPLETE=<shell>.
+            let st = std::process::Command::new(std::env::current_exe()?)
+                .env("COMPLETE", name)
+                .status()?;
+            anyhow::ensure!(st.success(), "generating completions failed");
+            Ok(())
+        }
+        Cmd::Man { dir } => {
+            let cmd = Cli::command();
+            match dir {
+                Some(d) => {
+                    std::fs::create_dir_all(&d)?;
+                    clap_mangen::generate_to(cmd, &d)?;
+                    println!("man pages written to {}", d.display());
+                }
+                None => clap_mangen::Man::new(cmd).render(&mut std::io::stdout())?,
+            }
+            Ok(())
+        }
         Cmd::Config { cmd } => config(cmd, env),
         Cmd::Time { cmd } => time_cmd(cmd),
         Cmd::Cron {
