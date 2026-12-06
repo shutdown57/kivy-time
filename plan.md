@@ -993,6 +993,36 @@ loop set|append|get|history|del|cas|exists|at|range|next|keys|defer|watch|ack|na
 - LazyFS + failpoint crash tests for each
 - std vs io_uring benches recorded, and the default decided from them
 
+**Built in P12a (rev 3): engine split + FjallEngine.**
+- **No `Engine` trait.** The write path is generic instead:
+  - `engine::State<K, I>` with `KeyTable` (keys plus ids/order) and `IdxTable` (`by_time`/`due`); `Snapshot = State<MemKeys, TimeIdx>`.
+  - All semantics (`put`, `fire`, `defer`, retention, sweep, txn) are written once and monomorphized.
+  - Reads go through `ShardView` / `ShardReader` (enum Mem | Fjall), and the shard writer through `enum Backend`.
+  - `View::get` now returns `Arc<KeyEntry>`.
+- **fjall 3.1** (always built, not a cargo feature):
+  - one `Database` at `<data_dir>/fjall`, with per-shard keyspaces `s<i>_keys|ids|time|due|events|subs|meta`;
+  - `MANIFEST.engine` is enforced (`DataDir::open_engine`).
+  - **Write overlay:** keys are loaded on first touch into imbl maps, so txn backup stays O(1); index changes are collapsed to their final state per cursor; one atomic `WriteBatch` per batch, rolled back on failure (failpoint `fjall-commit`).
+  - **Durability:**
+    - `async` = commit (`PersistMode::Buffer`);
+    - `group`/`sync` wait for `wal::ExternalSync`, the WAL flusher generalized to call `persist(SyncData)`;
+    - journals capped at 64 MiB, because startup replays them.
+  - **KV separation:** fjall's own, on `keys` and `events`.
+  - **Due head:** an in-memory lower bound (`floor`) that due scans seek from. Without it, tombstones at the head made every batch rescan them: 39k ops/s, now 257k vs 417k for memory (docs/benchmarks.md).
+  - **Events and subscription state:** kept in memory (bounded) and written through as diffs: new or trimmed event positions, changed sub `Arc`s. Not an `events` keyspace with TTL compaction.
+- **Deviations / ceilings:**
+  - a history key is one record (no `entries` keyspace), so each write rewrites the whole history;
+  - sweep scans every key;
+  - read errors in views are logged and read as missing;
+  - reshard and verify are memory-only;
+  - `admin snapshot` = `persist(SyncAll)`.
+- **Tests:**
+  - `tests/fjall.rs` differential proptest: random ops (txns, fire, defer, repeat, sweep, subscriptions, reopen) applied to memory and fjall with the same `now`, then every read compared (rev, stats, keys, get, history, paged range, next_due, due, events, subs). 3000 cases pass.
+  - Mutations caught: subscriptions not persisted, trimmed events not removed, pending count off, floor not lowered.
+  - `LOOP_TEST_ENGINE=fjall` runs the db, subs, scheduler and CLI e2e suites on fjall (all pass).
+  - SIGKILL crash test in `fjall-group` and `fjall-async` modes. The child now signals ready, so kills land during writes.
+- **Not done in P12a:** LazyFS (not installed), the value log (P12b), io_uring (P12c).
+
 ### P13: Backup, restore, export/import, migration (`backup.rs`, `admin.rs`)
 **Backup:**
 - `loop admin backup <dir>` runs while the server is live (also via HTTP)

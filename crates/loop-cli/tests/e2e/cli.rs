@@ -26,6 +26,10 @@ impl Server {
             "--set".into(),
             "http.listen=\"\"".into(),
         ];
+        // `LOOP_TEST_ENGINE=fjall` runs the suite on the fjall engine.
+        if let Ok(e) = std::env::var("LOOP_TEST_ENGINE") {
+            args.extend(["--set".to_owned(), format!("storage.engine=\"{e}\"")]);
+        }
         for e in extra {
             args.extend(["--set".to_owned(), (*e).to_owned()]);
         }
@@ -286,12 +290,15 @@ fn admin_tokens_completions_profiles() {
             .len(),
         2
     );
-    assert!(
-        std::fs::read_dir(s.dir.path().join("data/shard-0/snap"))
-            .unwrap()
-            .next()
-            .is_some()
-    );
+    // Snapshot files are the memory engine's (fjall only syncs its journal).
+    if std::env::var("LOOP_TEST_ENGINE").is_err() {
+        assert!(
+            std::fs::read_dir(s.dir.path().join("data/shard-0/snap"))
+                .unwrap()
+                .next()
+                .is_some()
+        );
+    }
     assert_eq!(s.json(&["admin", "stats"])["keys"], 3);
     assert_eq!(s.json(&["admin", "info"])["protocol"], 1);
 

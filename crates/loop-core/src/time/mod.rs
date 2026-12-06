@@ -98,6 +98,12 @@ pub struct TimeRange {
 }
 
 impl TimeRange {
+    /// Every time.
+    pub const ALL: Self = Self {
+        start: Nanos(i64::MIN),
+        end: Nanos(i64::MAX),
+    };
+
     #[must_use]
     pub fn contains(&self, t: Nanos) -> bool {
         self.start <= t && t < self.end

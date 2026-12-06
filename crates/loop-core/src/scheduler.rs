@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 
-use crate::engine::Reader;
+use crate::engine::ShardReader;
 use crate::entry::{Op, OpResult};
 use crate::events::EventRouter;
 use crate::schedule::CatchUp;
@@ -125,7 +125,7 @@ impl Wake {
 /// What the scheduler needs of one shard.
 #[derive(Debug)]
 pub(crate) struct Lane {
-    pub reader: Reader,
+    pub reader: ShardReader,
     /// Drained by the writer before its normal queue.
     pub prio: Arc<Mutex<Vec<Request>>>,
     /// Only for an empty nudge when the writer is idle.

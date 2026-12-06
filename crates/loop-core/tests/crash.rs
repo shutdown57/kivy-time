@@ -4,7 +4,7 @@
 //!
 //! Process crash only: SIGKILL keeps the page cache, so this does not test
 //! power loss (that needs LazyFS, not installed here).
-//! `LOOP_CRASH_RUNS=200` for the full run (default 40 per mode).
+//! `LOOP_CRASH_RUNS=200` for the full run (default 40 per mode, half for fjall).
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
@@ -12,7 +12,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use loop_core::time::Nanos;
-use loop_core::{DataDir, Limits, MemoryEngine, Op, Snapshot, Store, StoreConfig, Value};
+use loop_core::{
+    DataDir, Durability, Engine, Error, FjallStore, Limits, MemoryEngine, Op, OpResult,
+    RecoveryReport, ShardView, Store, StoreConfig, Value,
+};
 
 const NOW: Nanos = Nanos(1_000_000_000);
 /// Op `i` of an endless workload. Every op changes state, so op `i` gets rev `i + 1`.
@@ -51,12 +54,68 @@ fn cfg() -> StoreConfig {
     }
 }
 
-fn fingerprint(s: &Snapshot) -> String {
+fn fingerprint(s: &ShardView) -> String {
     let mut out = format!("rev={}\n", s.rev());
     for k in s.keys("", None, usize::MAX).items {
         out += &format!("{k}: {:?}\n", s.get(&k).unwrap());
     }
     out
+}
+
+/// Shard 0 of either engine (the data directory stays locked while it lives).
+#[allow(dead_code, clippy::large_enum_variant)] // `DataDir`: held for its lock
+enum Shard {
+    Mem(Store, DataDir),
+    Fjall(FjallStore, DataDir),
+}
+
+impl Shard {
+    fn open(
+        dir: &std::path::Path,
+        engine: Engine,
+    ) -> Result<(Self, RecoveryReport), loop_core::OpenError> {
+        let dd = DataDir::open_engine(dir, 1, engine)?;
+        Ok(match engine {
+            Engine::Memory => {
+                let (s, r) = Store::open(&dd, 0, cfg())?;
+                (Self::Mem(s, dd), r)
+            }
+            Engine::Fjall => {
+                let db = FjallStore::open_db(dir)?;
+                let (s, r) = FjallStore::open(&db, 0, Limits::default())?;
+                (Self::Fjall(s, dd), r)
+            }
+        })
+    }
+
+    fn apply(&mut self, ops: &mut Vec<Op>, res: &mut Vec<Result<OpResult, Error>>) -> u64 {
+        match self {
+            Self::Mem(s, _) => s.apply(ops, NOW, res),
+            Self::Fjall(s, _) => s.apply(ops, NOW, res),
+        }
+    }
+
+    fn durability(&self) -> Durability {
+        match self {
+            Self::Mem(s, _) => s.durability(),
+            Self::Fjall(s, _) => s.durability(),
+        }
+    }
+
+    fn view(&self) -> ShardView {
+        match self {
+            Self::Mem(s, _) => ShardView::Mem(s.reader().load_full()),
+            Self::Fjall(s, _) => s.view(),
+        }
+    }
+}
+
+fn engine_of(mode: &str) -> Engine {
+    if mode.starts_with("fjall") {
+        Engine::Fjall
+    } else {
+        Engine::Memory
+    }
 }
 
 #[test]
@@ -67,17 +126,18 @@ fn crash_child() {
     ) else {
         return;
     };
-    let dd = DataDir::open(dir.as_ref(), 1).unwrap();
-    let (mut s, r) = Store::open(&dd, 0, cfg()).unwrap();
+    let (mut s, r) = Shard::open(dir.as_ref(), engine_of(&mode)).unwrap();
     let mut out = std::io::stdout().lock();
+    writeln!(out, "ready").unwrap();
+    out.flush().unwrap();
     let mut i = r.rev;
     let mut batch = 1;
     loop {
         let end = i + batch;
         let mut res = Vec::new();
-        let rev = s.apply(&mut ops(i, end), NOW, &mut res);
+        let rev = s.apply(&mut ops(i, end), &mut res);
         assert!(res.iter().all(Result::is_ok));
-        if mode == "group" {
+        if mode.ends_with("group") {
             s.durability().wait(rev).unwrap();
             writeln!(out, "{rev}").unwrap();
             out.flush().unwrap();
@@ -100,7 +160,13 @@ fn crash_runs(mode: &str) {
     let mut model = MemoryEngine::new(Limits::default());
     let mut model_rev = 0u64;
     let mut last_acked = 0u64;
-    for run in 0..runs() {
+    // fjall reopens slowly in debug builds (journal replay): fewer runs.
+    let n = if mode.starts_with("fjall") {
+        runs() / 2
+    } else {
+        runs()
+    };
+    for run in 0..n {
         seed ^= seed << 13;
         seed ^= seed >> 7;
         seed ^= seed << 17;
@@ -113,13 +179,21 @@ fn crash_runs(mode: &str) {
             .spawn()
             .unwrap();
         let stdout = child.stdout.take().unwrap();
+        let (ready_tx, ready) = std::sync::mpsc::channel();
         let reader = std::thread::spawn(move || {
             BufReader::new(stdout)
                 .lines()
                 .map_while(Result::ok)
+                .inspect(|l| {
+                    if l.ends_with("ready") {
+                        let _ = ready_tx.send(());
+                    }
+                })
                 .filter_map(|l| l.trim().parse::<u64>().ok())
                 .max()
         });
+        // Crash during writes (recovery itself is slow in debug builds).
+        let _ = ready.recv_timeout(Duration::from_secs(60));
         std::thread::sleep(Duration::from_millis(5 + seed % 120));
         child.kill().unwrap(); // SIGKILL
         child.wait().unwrap();
@@ -127,8 +201,7 @@ fn crash_runs(mode: &str) {
             last_acked = last_acked.max(a);
         }
 
-        let dd = DataDir::open(t.path(), 1).unwrap();
-        let (s, r) = Store::open(&dd, 0, cfg())
+        let (s, r) = Shard::open(t.path(), engine_of(mode))
             .unwrap_or_else(|e| panic!("run {run}: recovery failed: {e}"));
         let rev = r.rev;
         eprintln!(
@@ -145,8 +218,8 @@ fn crash_runs(mode: &str) {
         model.apply(&mut ops(model_rev, rev), NOW, &mut res);
         model_rev = rev;
         assert_eq!(
-            fingerprint(&s.reader().load()),
-            fingerprint(model.snapshot()),
+            fingerprint(&s.view()),
+            fingerprint(&ShardView::Mem(model.reader().load_full())),
             "run {run}: not a prefix of the workload"
         );
     }
@@ -160,4 +233,14 @@ fn crash_group_mode() {
 #[test]
 fn crash_async_mode() {
     crash_runs("async");
+}
+
+#[test]
+fn crash_fjall_group_mode() {
+    crash_runs("fjall-group");
+}
+
+#[test]
+fn crash_fjall_async_mode() {
+    crash_runs("fjall-async");
 }

@@ -39,7 +39,7 @@ impl Manifest {
     /// # Errors
     /// A message for: unreadable/invalid file, unknown incompatible or
     /// read-only features, a newer format, a different shard count.
-    pub fn open_or_create(dir: &Path, shards: u16) -> Result<Self, String> {
+    pub fn open_or_create(dir: &Path, shards: u16, engine: &str) -> Result<Self, String> {
         let path = dir.join("MANIFEST");
         let version = env!("CARGO_PKG_VERSION").to_owned();
         if !path.exists() {
@@ -54,7 +54,7 @@ impl Manifest {
                 ro_compat: vec![],
                 incompat: vec![],
                 shards,
-                engine: "memory".into(),
+                engine: engine.into(),
                 hash: "xxh3_64/seed0".into(),
                 last_writer_version: version,
                 created: jiff::Timestamp::now().to_string(),
@@ -72,6 +72,12 @@ impl Manifest {
                 .cloned()
                 .collect::<Vec<_>>()
         };
+        if m.engine != engine {
+            return Err(format!(
+                "data directory uses the {} engine, not {engine} (storage.engine)",
+                m.engine
+            ));
+        }
         if let [f, ..] = unknown(&m.incompat).as_slice() {
             return Err(format!(
                 "data directory uses feature {f:?}, which this version does not support"

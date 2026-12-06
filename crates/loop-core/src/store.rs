@@ -41,6 +41,26 @@ pub enum RecoveryMode {
     SkipCorrupted,
 }
 
+/// Which storage engine a data directory uses (fixed when it is created).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Engine {
+    /// RAM index + WAL + snapshots.
+    #[default]
+    Memory,
+    /// fjall LSM tree, for data larger than RAM.
+    Fjall,
+}
+
+impl Engine {
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Memory => "memory",
+            Self::Fjall => "fjall",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct StoreConfig {
     pub segment_bytes: u64,
@@ -50,6 +70,7 @@ pub struct StoreConfig {
     pub flush: FlushLimits,
     pub limits: Limits,
     pub recovery: RecoveryMode,
+    pub engine: Engine,
 }
 
 impl Default for StoreConfig {
@@ -65,6 +86,7 @@ impl Default for StoreConfig {
             },
             limits: Limits::default(),
             recovery: RecoveryMode::default(),
+            engine: Engine::default(),
         }
     }
 }
@@ -99,10 +121,19 @@ impl DataDir {
     /// # Errors
     /// The directory is in use, unreadable, or its MANIFEST does not fit.
     pub fn open(path: &Path, shards: u16) -> Result<Self, OpenError> {
+        Self::open_engine(path, shards, Engine::Memory)
+    }
+
+    /// Like `open`, for a directory of the given engine.
+    ///
+    /// # Errors
+    /// As `open`; also when the directory uses another engine.
+    pub fn open_engine(path: &Path, shards: u16, engine: Engine) -> Result<Self, OpenError> {
         fsutil::create_dir_durable(path).map_err(io_err(format!("creating {}", path.display())))?;
         let lock = fsutil::lock_dir(path).map_err(io_err(format!("locking {}", path.display())))?;
         crate::reshard::finish(path).map_err(io_err("finishing an interrupted reshard"))?;
-        let manifest = Manifest::open_or_create(path, shards).map_err(OpenError::Manifest)?;
+        let manifest =
+            Manifest::open_or_create(path, shards, engine.name()).map_err(OpenError::Manifest)?;
         Ok(Self {
             path: path.to_owned(),
             manifest,

@@ -265,6 +265,22 @@ pub(crate) fn create_segment(
 
 // ---------- durability state shared by writer, flusher and waiters ----------
 
+/// What the flusher syncs: the current WAL segment, or another engine's log.
+#[derive(Clone)]
+enum Syncer {
+    File(Arc<File>),
+    Fn(Arc<dyn Fn() -> io::Result<()> + Send + Sync>),
+}
+
+impl Syncer {
+    fn sync(&self) -> io::Result<()> {
+        match self {
+            Self::File(f) => sync_data(f),
+            Self::Fn(f) => f(),
+        }
+    }
+}
+
 /// Called once a rev is durable, or with the error that stopped the shard.
 pub type OnDurable = Box<dyn FnOnce(Result<(), Error>) + Send>;
 
@@ -276,7 +292,7 @@ struct Inner {
     written_bytes: u64,
     durable_bytes: u64,
     oldest_unsynced: Option<Instant>,
-    file: Arc<File>,
+    file: Syncer,
     failed: Option<String>,
     shutdown: bool,
 }
@@ -440,7 +456,7 @@ impl Wal {
                 written_bytes: 0,
                 durable_bytes: 0,
                 oldest_unsynced: None,
-                file: file.clone(),
+                file: Syncer::File(file.clone()),
                 failed: None,
                 shutdown: false,
             }),
@@ -535,7 +551,7 @@ impl Wal {
             g.durable_rev = g.written_rev;
             g.durable_bytes = g.written_bytes;
             g.oldest_unsynced = None;
-            g.file = self.file.clone();
+            g.file = Syncer::File(self.file.clone());
             g.ready()
         };
         self.shared.done.notify_all();
@@ -604,6 +620,76 @@ impl Drop for Wal {
     }
 }
 
+/// Group commit for an engine with its own log: the writer reports revs as
+/// written, a flusher thread calls `sync` and makes them durable.
+pub(crate) struct ExternalSync {
+    shared: Arc<Shared>,
+    flusher: Option<JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for ExternalSync {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExternalSync").finish_non_exhaustive()
+    }
+}
+
+impl ExternalSync {
+    pub(crate) fn new(
+        name: String,
+        rev: u64,
+        sync: impl Fn() -> io::Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        let shared = Arc::new(Shared {
+            m: Mutex::new(Inner {
+                waiters: std::collections::VecDeque::new(),
+                written_rev: rev,
+                durable_rev: rev,
+                written_bytes: 0,
+                durable_bytes: 0,
+                oldest_unsynced: None,
+                file: Syncer::Fn(Arc::new(sync)),
+                failed: None,
+                shutdown: false,
+            }),
+            work: Condvar::new(),
+            done: Condvar::new(),
+        });
+        let s = shared.clone();
+        let flusher = std::thread::Builder::new()
+            .name(name)
+            .spawn(move || flusher(&s))
+            .expect("spawn flusher thread");
+        Self {
+            shared,
+            flusher: Some(flusher),
+        }
+    }
+
+    pub(crate) fn durability(&self) -> Durability {
+        Durability(self.shared.clone())
+    }
+
+    pub(crate) fn failed(&self) -> Option<String> {
+        self.shared.lock().failed.clone()
+    }
+
+    /// `rev` is in the engine's log (not yet synced).
+    pub(crate) fn written(&self, rev: u64) {
+        self.shared.lock().written_rev = rev;
+        self.shared.work.notify_one();
+    }
+}
+
+impl Drop for ExternalSync {
+    fn drop(&mut self) {
+        self.shared.lock().shutdown = true;
+        self.shared.work.notify_all();
+        if let Some(h) = self.flusher.take() {
+            let _ = h.join();
+        }
+    }
+}
+
 fn write_at(f: &File, buf: &[u8], offset: u64) -> io::Result<()> {
     fail::fail_point!("wal-write", |_| Err(io::Error::from_raw_os_error(28))); // ENOSPC
     f.write_all_at(buf, offset)
@@ -631,7 +717,7 @@ fn flusher(s: &Shared) {
         }
         let (target, bytes, file) = (g.written_rev, g.written_bytes, g.file.clone());
         drop(g);
-        let r = sync_data(&file);
+        let r = file.sync();
         let mut g = s.lock();
         match r {
             Ok(()) => {
@@ -642,7 +728,7 @@ fn flusher(s: &Shared) {
                 g.oldest_unsynced = (g.written_rev > g.durable_rev).then(Instant::now);
             }
             Err(e) => {
-                tracing::error!(error = %e, "WAL fdatasync failed; shard stopped (fsync errors are never retried)");
+                tracing::error!(error = %e, "log sync failed; shard stopped (fsync errors are never retried)");
                 g.failed = Some(format!("fdatasync: {e}"));
             }
         }

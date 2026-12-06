@@ -107,6 +107,27 @@ without changing anything. The server must be stopped (it takes `LOCK`).
 `WARN` lines are things the next start repairs (a torn tail); `ERROR` lines
 make it exit with status 1.
 
+## The fjall engine
+
+`storage.engine = "fjall"` keeps keys and the time indexes in a [fjall](https://docs.rs/fjall) LSM tree under `<data_dir>/fjall`, so the data can be larger than RAM. The engine is recorded in `MANIFEST`: a directory made with one engine won't open with the other.
+
+- **Same semantics:** the write path is the memory engine's, run over an overlay of the keys a batch touches. A differential test checks that both engines give identical results and reads.
+- **Atomic batches:** each batch is committed as one fjall `WriteBatch` covering keys, indexes, events, subscription state and the shard's revision. A failed commit rolls the batch back, as a failed WAL write does.
+- **Durability:**
+  - `async` replies after the commit, which has reached the OS: it survives a process crash.
+  - `group` and `sync` wait for a flusher thread that calls `persist(SyncData)` on the journal.
+  - fsync errors stop the shard, as with the WAL.
+- **Large values:** fjall's own key-value separation (blob files) holds them, on the `keys` and `events` keyspaces.
+- **In RAM:** retained events and subscription state (bounded by `[events]` retention), a lower bound for the next due time, and the keys of the current batch.
+- **Startup:** fjall replays its journals, which are capped at 64 MiB.
+
+Limits:
+
+- A history key is one record, so each write rewrites all its entries. Prefer `max_entries` or `max_age` for long histories.
+- A retention sweep reads every key.
+- `loop admin reshard` and `loop admin verify` are memory-engine only. `admin snapshot` syncs the journal.
+- Read errors on this engine are logged and read as missing. Writes fail instead.
+
 ## Tests
 
 - SIGKILL: the writer process is killed at random moments, 200 runs each for

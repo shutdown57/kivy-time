@@ -524,7 +524,7 @@ async fn get_key(
     let ke = view
         .get(&key)
         .ok_or_else(|| ApiError::not_found(format!("key {key:?}")))?;
-    let mut r = Json(out.key(&key, ke)).into_response();
+    let mut r = Json(out.key(&key, &ke)).into_response();
     r.headers_mut().insert(header::ETAG, etag(ke.mod_rev));
     Ok(r)
 }

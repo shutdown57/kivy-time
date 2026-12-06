@@ -13,12 +13,22 @@ use loop_core::{
 
 const MS: i64 = 1_000_000;
 
+/// `LOOP_TEST_ENGINE=fjall` runs these tests on the fjall engine.
+fn engine() -> loop_core::Engine {
+    if std::env::var("LOOP_TEST_ENGINE").as_deref() == Ok("fjall") {
+        loop_core::Engine::Fjall
+    } else {
+        loop_core::Engine::Memory
+    }
+}
+
 fn open(dir: &Path, limits: Limits) -> Db {
     let mut cfg = DbConfig {
         scheduler: Some(SchedulerConfig::default()),
         ..DbConfig::default()
     };
     cfg.store.limits = limits;
+    cfg.store.engine = engine();
     Db::open(dir, 1, &cfg).unwrap().0
 }
 
@@ -460,6 +470,9 @@ fn snapshot_roundtrip() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn reshard_keeps_subscriptions() {
+    if engine() == loop_core::Engine::Fjall {
+        return; // reshard is memory-engine only
+    }
     let dir = tempfile::tempdir().unwrap();
     {
         let db = open(dir.path(), Limits::default());

@@ -13,11 +13,22 @@ use loop_core::{
 
 const MS: i64 = 1_000_000;
 
+/// `LOOP_TEST_ENGINE=fjall` runs these tests on the fjall engine.
+fn engine() -> loop_core::Engine {
+    if std::env::var("LOOP_TEST_ENGINE").as_deref() == Ok("fjall") {
+        loop_core::Engine::Fjall
+    } else {
+        loop_core::Engine::Memory
+    }
+}
+
 fn cfg(sc: Option<SchedulerConfig>) -> DbConfig {
-    DbConfig {
+    let mut c = DbConfig {
         scheduler: sc,
         ..DbConfig::default()
-    }
+    };
+    c.store.engine = engine();
+    c
 }
 
 fn set(key: &str, t: i64) -> Op {
@@ -195,7 +206,13 @@ fn burst_same_nanosecond() {
     let dir = tempfile::tempdir().unwrap();
     let (db, _) = Db::open(dir.path(), 4, &cfg(Some(SchedulerConfig::default()))).unwrap();
     let mut sub = db.subscribe(Filter::Prefix("".into()), n + 1, Overflow::Disconnect);
-    let t = Nanos::now().0 + 1500 * MS;
+    // fjall writes are slower in debug builds: more lead time.
+    let lead = if engine() == loop_core::Engine::Fjall {
+        6000
+    } else {
+        1500
+    };
+    let t = Nanos::now().0 + lead * MS;
     write(&db, (0..n).map(|i| set(&format!("k{i}"), t)).collect());
     assert!(Nanos::now().0 < t, "writing took too long for the test");
     let evs = collect(&mut sub, n, Duration::from_secs(60));

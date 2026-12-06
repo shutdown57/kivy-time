@@ -31,7 +31,7 @@ Durations and sizes are plain integers, with the unit in the key name (`_ms`, `_
 
 | Key | Default | Meaning |
 |---|---|---|
-| `engine` | `"memory"` | `memory` (RAM index + WAL + snapshots) or `fjall` (LSM, for data larger than RAM). |
+| `engine` | `"memory"` | `memory` (RAM index + WAL + snapshots) or `fjall` (LSM, for data larger than RAM; docs/durability.md). Fixed when the data directory is created. With `fjall`, the WAL and snapshot keys do nothing. |
 | `shards` | `0` | Shard count, fixed when the data directory is created. `0` = number of CPUs. |
 | `wal_segment_bytes` | `67108864` | WAL segment size (64 MiB). At least 1 MiB. |
 | `snapshot_interval_secs` | `300` | Snapshot every this many seconds… |

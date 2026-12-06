@@ -7,13 +7,14 @@ use std::thread::JoinHandle;
 
 use tokio::sync::{mpsc, oneshot};
 
-use crate::engine::{HistoryQuery, Page, RangeCursor, Reader, Snapshot, Stats, range_cursor};
+use crate::engine::fjall::FjallStore;
+use crate::engine::{HistoryQuery, Page, RangeCursor, ShardReader, ShardView, Stats, range_cursor};
 use crate::entry::{Entry, Key, KeyEntry, Op, OpResult};
 use crate::error::Error;
 use crate::events::{Cursor, EventRouter, Filter, Overflow, Subscription};
 use crate::router::shard_for;
 use crate::scheduler::{Lane, Scheduler, SchedulerConfig, Wake};
-use crate::store::{DataDir, OpenError, RecoveryReport, Store, StoreConfig};
+use crate::store::{DataDir, Engine, OpenError, RecoveryReport, Store, StoreConfig};
 use crate::time::{Nanos, TimeRange};
 use crate::wal::Durability;
 
@@ -61,10 +62,47 @@ impl Default for DbConfig {
     }
 }
 
+/// One shard's writer side, whatever the engine.
+#[derive(Debug)]
+enum Backend {
+    Mem(Box<Store>),
+    Fjall(Box<FjallStore>),
+}
+
+impl Backend {
+    fn reader(&self) -> ShardReader {
+        match self {
+            Self::Mem(s) => ShardReader::Mem(s.reader()),
+            Self::Fjall(s) => ShardReader::Fjall(s.published()),
+        }
+    }
+
+    fn durability(&self) -> Durability {
+        match self {
+            Self::Mem(s) => s.durability(),
+            Self::Fjall(s) => s.durability(),
+        }
+    }
+
+    fn apply(&mut self, ops: &mut Vec<Op>, now: Nanos, results: &mut Results) -> u64 {
+        match self {
+            Self::Mem(s) => s.apply(ops, now, results),
+            Self::Fjall(s) => s.apply(ops, now, results),
+        }
+    }
+
+    fn snapshot_now(&mut self) -> std::io::Result<u64> {
+        match self {
+            Self::Mem(s) => s.snapshot_now(),
+            Self::Fjall(s) => s.snapshot_now(),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Shard {
     tx: Option<mpsc::Sender<Request>>,
-    reader: Reader,
+    reader: ShardReader,
     durability: Durability,
     prio: Arc<Mutex<Vec<Request>>>,
     /// `Db::snapshot` callers waiting for the writer.
@@ -96,13 +134,22 @@ impl Db {
         shards: u16,
         cfg: &DbConfig,
     ) -> Result<(Self, Vec<RecoveryReport>), OpenError> {
-        let dir = DataDir::open(path, shards)?;
+        let dir = DataDir::open_engine(path, shards, cfg.store.engine)?;
         let n = dir.manifest.shards;
-        let opened: Vec<Result<(Store, RecoveryReport), OpenError>> = std::thread::scope(|sc| {
+        let fj = match cfg.store.engine {
+            Engine::Memory => None,
+            Engine::Fjall => Some(FjallStore::open_db(path)?),
+        };
+        let opened: Vec<Result<(Backend, RecoveryReport), OpenError>> = std::thread::scope(|sc| {
             let hs: Vec<_> = (0..n)
                 .map(|i| {
-                    let dir = &dir;
-                    sc.spawn(move || Store::open(dir, i, cfg.store.clone()))
+                    let (dir, fj) = (&dir, &fj);
+                    sc.spawn(move || match fj {
+                        None => Store::open(dir, i, cfg.store.clone())
+                            .map(|(s, r)| (Backend::Mem(Box::new(s)), r)),
+                        Some(db) => FjallStore::open(db, i, cfg.store.limits)
+                            .map(|(s, r)| (Backend::Fjall(Box::new(s)), r)),
+                    })
                 })
                 .collect();
             hs.into_iter()
@@ -401,7 +448,7 @@ impl Db {
     #[must_use]
     pub fn view(&self) -> View {
         View {
-            snaps: self.shards.iter().map(|s| s.reader.load_full()).collect(),
+            snaps: self.shards.iter().map(|s| s.reader.load()).collect(),
             n: self.n,
         }
     }
@@ -463,7 +510,7 @@ pub(crate) fn block_on<F: Future>(f: F) -> F::Output {
 /// reply. `Group`/`Sync` replies wait for the flusher (via `on_durable`), so
 /// the writer never blocks on fsync.
 fn writer(
-    mut store: Store,
+    mut store: Backend,
     mut rx: mpsc::Receiver<Request>,
     prio: &Mutex<Vec<Request>>,
     snaps: &SnapLane,
@@ -525,22 +572,29 @@ fn writer(
 /// Snapshots of all shards, with reads merged across them.
 #[derive(Clone, Debug)]
 pub struct View {
-    snaps: Vec<Arc<Snapshot>>,
+    snaps: Vec<ShardView>,
     n: u16,
 }
 
 impl View {
-    fn of(&self, key: &str) -> &Snapshot {
+    /// A view over these shards, in shard order.
+    #[must_use]
+    pub fn from_shards(snaps: Vec<ShardView>) -> Self {
+        let n = u16::try_from(snaps.len()).expect("at most 65535 shards");
+        Self { snaps, n }
+    }
+
+    fn of(&self, key: &str) -> &ShardView {
         &self.snaps[shard_for(key, self.n)]
     }
 
     #[must_use]
-    pub fn shard(&self, i: usize) -> &Snapshot {
+    pub fn shard(&self, i: usize) -> &ShardView {
         &self.snaps[i]
     }
 
     #[must_use]
-    pub fn get(&self, key: &str) -> Option<&KeyEntry> {
+    pub fn get(&self, key: &str) -> Option<Arc<KeyEntry>> {
         self.of(key).get(key)
     }
 
@@ -598,7 +652,7 @@ impl View {
     pub fn stats(&self) -> Stats {
         self.snaps
             .iter()
-            .map(|s| s.stats())
+            .map(ShardView::stats)
             .fold(Stats::default(), |a, b| Stats {
                 rev: a.rev + b.rev,
                 keys: a.keys + b.keys,

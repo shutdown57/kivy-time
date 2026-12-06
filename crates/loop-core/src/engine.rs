@@ -5,6 +5,8 @@
 //! `ArcSwap` and only then returns, so every reply follows the publish
 //! (read-your-writes). Readers `load()` a snapshot and never block the writer.
 
+pub mod fjall;
+
 use std::ops::Bound;
 use std::sync::Arc;
 
@@ -137,21 +139,83 @@ pub struct Stats {
     pub pending: usize,
 }
 
-/// A consistent, immutable view of one shard.
+/// One shard's state as the write path sees it: keys and the time index
+/// come from the engine (`K`, `I`), the rest is in memory for every engine.
 #[derive(Clone, Debug, Default)]
-pub struct Snapshot {
-    rev: u64,
-    keys: FastMap<Key, Arc<KeyEntry>>,
+pub struct State<K, I> {
+    pub(crate) rev: u64,
+    pub(crate) keys: K,
+    pub(crate) idx: I,
+    pub(crate) next_id: KeyId,
+    /// Not stored: set when the shard is opened (event ids carry it).
+    pub(crate) shard: u16,
+    pub(crate) events: EventLog,
+    pub(crate) subs: Subs,
+}
+
+/// A consistent, immutable view of one shard (memory engine).
+pub type Snapshot = State<MemKeys, TimeIdx>;
+
+/// Keys as the write path needs them. `get` takes `&mut self` so an
+/// engine on disk can load into its overlay.
+pub(crate) trait KeyTable: Clone {
+    fn get(&mut self, key: &str) -> Option<&KeyEntry>;
+    fn get_mut(&mut self, key: &str) -> Option<&mut KeyEntry>;
+    /// Adds a key that does not exist yet.
+    fn insert(&mut self, key: Key, ke: KeyEntry);
+    fn remove(&mut self, key: &str) -> Option<Arc<KeyEntry>>;
+    /// Keys a retention sweep at `now` would change.
+    fn expired(&mut self, now: Nanos) -> Vec<Key>;
+}
+
+/// The `by_time` and `due` indexes, write side.
+pub(crate) trait IdxTable: Clone {
+    fn add(&mut self, id: KeyId, e: &Entry);
+    fn remove(&mut self, id: KeyId, e: &Entry);
+    fn remove_due(&mut self, c: TimeCursor);
+}
+
+/// The memory engine's keys.
+#[derive(Clone, Debug, Default)]
+pub struct MemKeys {
+    map: FastMap<Key, Arc<KeyEntry>>,
     /// Key order for prefix scans. Changes only when a key is created or
     /// deleted, so updates never pay for it.
     order: OrdSet<Key>,
     ids: FastMap<KeyId, Key>,
-    idx: TimeIdx,
-    next_id: KeyId,
-    /// Not stored: set when the shard is opened (event ids carry it).
-    shard: u16,
-    events: EventLog,
-    subs: Subs,
+}
+
+impl KeyTable for MemKeys {
+    fn get(&mut self, key: &str) -> Option<&KeyEntry> {
+        self.map.get(key).map(|k| &**k)
+    }
+
+    fn get_mut(&mut self, key: &str) -> Option<&mut KeyEntry> {
+        self.map.get_mut(key).map(Arc::make_mut)
+    }
+
+    fn insert(&mut self, key: Key, ke: KeyEntry) {
+        self.ids.insert(ke.id, key.clone());
+        self.order.insert(key.clone());
+        self.map.insert(key, Arc::new(ke));
+    }
+
+    fn remove(&mut self, key: &str) -> Option<Arc<KeyEntry>> {
+        let ke = self.map.remove(key)?;
+        self.ids.remove(&ke.id);
+        self.order.remove(key);
+        Some(ke)
+    }
+
+    /// ponytail: scans every key each sweep (O(keys)); keep a set of keys with
+    /// `max_age` if sweeps show up in profiles.
+    fn expired(&mut self, now: Nanos) -> Vec<Key> {
+        self.map
+            .iter()
+            .filter(|(_, ke)| has_expired(ke, now))
+            .map(|(k, _)| k.clone())
+            .collect()
+    }
 }
 
 /// The parts of a snapshot besides keys.
@@ -162,14 +226,15 @@ pub(crate) struct Extras {
     pub subs: Subs,
 }
 
+/// The memory engine's time indexes.
 #[derive(Clone, Debug, Default)]
-struct TimeIdx {
+pub struct TimeIdx {
     by_time: OrdSet<TimeCursor>,
     /// `Pending` entries only.
     due: OrdSet<TimeCursor>,
 }
 
-impl TimeIdx {
+impl IdxTable for TimeIdx {
     fn add(&mut self, id: KeyId, e: &Entry) {
         self.by_time.insert((e.time, id, e.seq));
         if e.state == EntryState::Pending {
@@ -180,6 +245,10 @@ impl TimeIdx {
     fn remove(&mut self, id: KeyId, e: &Entry) {
         self.by_time.remove(&(e.time, id, e.seq));
         self.due.remove(&(e.time, id, e.seq));
+    }
+
+    fn remove_due(&mut self, c: TimeCursor) {
+        self.due.remove(&c);
     }
 }
 
@@ -192,19 +261,19 @@ impl Snapshot {
 
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&KeyEntry> {
-        self.keys.get(key).map(|k| &**k)
+        self.keys.map.get(key).map(|k| &**k)
     }
 
     #[must_use]
     pub fn exists(&self, key: &str) -> bool {
-        self.keys.contains_key(key)
+        self.keys.map.contains_key(key)
     }
 
     #[must_use]
     pub fn stats(&self) -> Stats {
         Stats {
             rev: self.rev,
-            keys: self.keys.len(),
+            keys: self.keys.map.len(),
             entries: self.idx.by_time.len(),
             pending: self.idx.due.len(),
         }
@@ -218,56 +287,7 @@ impl Snapshot {
         let ke = self
             .get(key)
             .ok_or_else(|| Error::NotFound(format!("key {key:?}")))?;
-        let in_range = |e: &&Entry| q.range.is_none_or(|r| r.contains(e.time));
-        let take = q.limit.saturating_add(1);
-        let items: Vec<Entry> = match (&ke.entries, q.reverse) {
-            (Entries::Single(e), _) => std::iter::once(e)
-                .filter(in_range)
-                .filter(|e| {
-                    q.after.is_none_or(|a| {
-                        if q.reverse {
-                            (e.time, e.seq) < a
-                        } else {
-                            (e.time, e.seq) > a
-                        }
-                    })
-                })
-                .take(take)
-                .cloned()
-                .collect(),
-            (Entries::History(m), false) => {
-                let lo = match (q.after, q.range) {
-                    (Some(a), _) => Bound::Excluded(a),
-                    (None, Some(r)) => Bound::Included((r.start, 0)),
-                    (None, None) => Bound::Unbounded,
-                };
-                m.range((lo, Bound::Unbounded))
-                    .map(|(_, e)| e)
-                    .take_while(|e| q.range.is_none_or(|r| e.time < r.end))
-                    .filter(in_range)
-                    .take(take)
-                    .cloned()
-                    .collect()
-            }
-            (Entries::History(m), true) => {
-                let hi = match (q.after, q.range) {
-                    (Some(a), _) => Bound::Excluded(a),
-                    (None, Some(r)) => Bound::Excluded((r.end, 0)),
-                    (None, None) => Bound::Unbounded,
-                };
-                m.range((Bound::Unbounded, hi))
-                    .rev()
-                    .map(|(_, e)| e)
-                    .take_while(|e| q.range.is_none_or(|r| e.time >= r.start))
-                    .filter(in_range)
-                    .take(take)
-                    .cloned()
-                    .collect()
-            }
-        };
-        Ok(Page::from_extra(items, q.limit, |e: &Entry| {
-            (e.time, e.seq)
-        }))
+        Ok(history_of(ke, q))
     }
 
     /// Every entry with a time in `range`, ordered by `(time, key id, seq)`.
@@ -282,52 +302,21 @@ impl Snapshot {
         Page::from_extra(items, limit, range_cursor)
     }
 
-    /// Up to `n` entries in `range` after `after`, in `(time, key, seq)`
-    /// order: the order is the same on every shard, so pages merge.
-    /// ponytail: entries that share one timestamp are gathered and sorted by
-    /// key (the index orders them by key id), O(entries at that time) per page.
+    /// Up to `n` entries in `range` after `after`, in `(time, key, seq)` order.
     pub(crate) fn range_raw(
         &self,
         range: TimeRange,
         after: Option<&RangeCursor>,
         n: usize,
     ) -> Vec<(Key, Entry)> {
-        self.ordered(&self.idx.by_time, range, after, n)
-    }
-
-    fn ordered(
-        &self,
-        idx: &OrdSet<TimeCursor>,
-        range: TimeRange,
-        after: Option<&RangeCursor>,
-        n: usize,
-    ) -> Vec<(Key, Entry)> {
         let start = after.map_or(range.start, |c| c.0.max(range.start));
-        let mut out = Vec::new();
-        let mut group: Vec<(Key, Entry)> = Vec::new();
-        let flush = |group: &mut Vec<(Key, Entry)>, out: &mut Vec<(Key, Entry)>| {
-            group.sort_by(|a, b| (&a.0, a.1.seq).cmp(&(&b.0, b.1.seq)));
-            out.extend(
-                group
-                    .drain(..)
-                    .filter(|(k, e)| after.is_none_or(|c| (e.time, k, e.seq) > (c.0, &c.1, c.2))),
-            );
-        };
-        for &c in idx.range((start, 0, 0)..) {
-            if c.0 >= range.end {
-                break;
-            }
-            if group.first().is_some_and(|(_, e)| e.time != c.0) {
-                flush(&mut group, &mut out);
-                if out.len() >= n {
-                    break;
-                }
-            }
-            group.extend(self.resolve(c));
-        }
-        flush(&mut group, &mut out);
-        out.truncate(n);
-        out
+        ordered(
+            self.idx.by_time.range((start, 0, 0)..).copied(),
+            range,
+            after,
+            n,
+            |c| self.resolve(c),
+        )
     }
 
     /// The shard's retained events.
@@ -365,22 +354,16 @@ impl Snapshot {
         self.idx
             .due
             .range(..=(t, KeyId::MAX, u32::MAX))
-            .map(|&(time, id, seq)| (self.ids[&id].clone(), time, seq))
+            .map(|&(time, id, seq)| (self.keys.ids[&id].clone(), time, seq))
             .collect()
     }
 
     /// The first `n` pending entries by due time.
     #[must_use]
     pub fn next_due(&self, n: usize) -> Vec<(Key, Entry)> {
-        self.ordered(
-            &self.idx.due,
-            TimeRange {
-                start: Nanos(i64::MIN),
-                end: Nanos(i64::MAX),
-            },
-            None,
-            n,
-        )
+        ordered(self.idx.due.iter().copied(), TimeRange::ALL, None, n, |c| {
+            self.resolve(c)
+        })
     }
 
     /// Keys starting with `prefix`, in order, after `after` (exclusive).
@@ -391,6 +374,7 @@ impl Snapshot {
             _ => Bound::Included(prefix),
         };
         let items = self
+            .keys
             .order
             .range::<_, str>((lo, Bound::Unbounded))
             .take_while(|k| k.starts_with(prefix))
@@ -405,7 +389,7 @@ impl Snapshot {
         (
             self.rev,
             self.next_id,
-            self.keys.iter().map(|(k, v)| (k, &**v)),
+            self.keys.map.iter().map(|(k, v)| (k, &**v)),
         )
     }
 
@@ -425,14 +409,14 @@ impl Snapshot {
             ..Self::default()
         };
         for (k, ke) in entries {
-            if ke.id >= next_id || s.ids.insert(ke.id, k.clone()).is_some() {
+            if ke.id >= next_id || s.keys.ids.insert(ke.id, k.clone()).is_some() {
                 return Err(format!("key {k:?}: bad or duplicate id {}", ke.id));
             }
             for e in ke.iter() {
                 s.idx.add(ke.id, e);
             }
-            s.order.insert(k.clone());
-            if s.keys.insert(k.clone(), Arc::new(ke)).is_some() {
+            s.keys.order.insert(k.clone());
+            if s.keys.map.insert(k.clone(), Arc::new(ke)).is_some() {
                 return Err(format!("duplicate key {k:?}"));
             }
         }
@@ -441,8 +425,8 @@ impl Snapshot {
     }
 
     fn resolve(&self, (time, id, seq): TimeCursor) -> Option<(Key, Entry)> {
-        let key = self.ids.get(&id)?;
-        let e = self.keys.get(key)?.entry(time, seq)?;
+        let key = self.keys.ids.get(&id)?;
+        let e = self.keys.map.get(key)?.entry(time, seq)?;
         Some((key.clone(), e.clone()))
     }
 
@@ -452,16 +436,18 @@ impl Snapshot {
     /// A description of the first disagreement.
     pub fn check_invariants(&self) -> Result<(), String> {
         let (mut entries, mut pending) = (0, 0);
-        if self.ids.len() != self.keys.len() || self.order.len() != self.keys.len() {
+        if self.keys.ids.len() != self.keys.map.len()
+            || self.keys.order.len() != self.keys.map.len()
+        {
             return Err(format!(
                 "{} ids, {} ordered, {} keys",
-                self.ids.len(),
-                self.order.len(),
-                self.keys.len()
+                self.keys.ids.len(),
+                self.keys.order.len(),
+                self.keys.map.len()
             ));
         }
-        for (k, ke) in &self.keys {
-            if self.ids.get(&ke.id) != Some(k) || !self.order.contains(k) {
+        for (k, ke) in &self.keys.map {
+            if self.keys.ids.get(&ke.id) != Some(k) || !self.keys.order.contains(k) {
                 return Err(format!("{k}: id {} does not map back", ke.id));
             }
             match (&ke.entries, ke.mode) {
@@ -520,17 +506,224 @@ impl Snapshot {
         }
         Ok(())
     }
+}
 
-    fn remove_key(&mut self, key: &str) -> bool {
-        let Some(ke) = self.keys.remove(key) else {
-            return false;
-        };
-        self.ids.remove(&ke.id);
-        self.order.remove(key);
-        for e in ke.iter() {
-            self.idx.remove(ke.id, e);
+/// One page of a key's entries.
+pub(crate) fn history_of(ke: &KeyEntry, q: &HistoryQuery) -> Page<Entry, (Nanos, u32)> {
+    let in_range = |e: &&Entry| q.range.is_none_or(|r| r.contains(e.time));
+    let take = q.limit.saturating_add(1);
+    let items: Vec<Entry> = match (&ke.entries, q.reverse) {
+        (Entries::Single(e), _) => std::iter::once(e)
+            .filter(in_range)
+            .filter(|e| {
+                q.after.is_none_or(|a| {
+                    if q.reverse {
+                        (e.time, e.seq) < a
+                    } else {
+                        (e.time, e.seq) > a
+                    }
+                })
+            })
+            .take(take)
+            .cloned()
+            .collect(),
+        (Entries::History(m), false) => {
+            let lo = match (q.after, q.range) {
+                (Some(a), _) => Bound::Excluded(a),
+                (None, Some(r)) => Bound::Included((r.start, 0)),
+                (None, None) => Bound::Unbounded,
+            };
+            m.range((lo, Bound::Unbounded))
+                .map(|(_, e)| e)
+                .take_while(|e| q.range.is_none_or(|r| e.time < r.end))
+                .filter(in_range)
+                .take(take)
+                .cloned()
+                .collect()
         }
-        true
+        (Entries::History(m), true) => {
+            let hi = match (q.after, q.range) {
+                (Some(a), _) => Bound::Excluded(a),
+                (None, Some(r)) => Bound::Excluded((r.end, 0)),
+                (None, None) => Bound::Unbounded,
+            };
+            m.range((Bound::Unbounded, hi))
+                .rev()
+                .map(|(_, e)| e)
+                .take_while(|e| q.range.is_none_or(|r| e.time >= r.start))
+                .filter(in_range)
+                .take(take)
+                .cloned()
+                .collect()
+        }
+    };
+    Page::from_extra(items, q.limit, |e: &Entry| (e.time, e.seq))
+}
+
+/// Up to `n` entries from `cursors` (starting at the page) in `range` after
+/// `after`, in `(time, key, seq)` order: the same on every shard, so pages merge.
+/// ponytail: entries that share one timestamp are gathered and sorted by
+/// key (the index orders them by key id), O(entries at that time) per page.
+pub(crate) fn ordered(
+    cursors: impl Iterator<Item = TimeCursor>,
+    range: TimeRange,
+    after: Option<&RangeCursor>,
+    n: usize,
+    resolve: impl Fn(TimeCursor) -> Option<(Key, Entry)>,
+) -> Vec<(Key, Entry)> {
+    let mut out = Vec::new();
+    let mut group: Vec<(Key, Entry)> = Vec::new();
+    let flush = |group: &mut Vec<(Key, Entry)>, out: &mut Vec<(Key, Entry)>| {
+        group.sort_by(|a, b| (&a.0, a.1.seq).cmp(&(&b.0, b.1.seq)));
+        out.extend(
+            group
+                .drain(..)
+                .filter(|(k, e)| after.is_none_or(|c| (e.time, k, e.seq) > (c.0, &c.1, c.2))),
+        );
+    };
+    for c in cursors {
+        if c.0 >= range.end {
+            break;
+        }
+        if group.first().is_some_and(|(_, e)| e.time != c.0) {
+            flush(&mut group, &mut out);
+            if out.len() >= n {
+                break;
+            }
+        }
+        group.extend(resolve(c));
+    }
+    flush(&mut group, &mut out);
+    out.truncate(n);
+    out
+}
+
+/// Removes a key and its index entries; false when it was missing.
+fn remove_key<K: KeyTable, I: IdxTable>(s: &mut State<K, I>, key: &str) -> bool {
+    let Some(ke) = s.keys.remove(key) else {
+        return false;
+    };
+    for e in ke.iter() {
+        s.idx.remove(ke.id, e);
+    }
+    true
+}
+
+/// A read view of one shard, whatever the engine.
+#[derive(Clone, Debug)]
+pub enum ShardView {
+    Mem(Arc<Snapshot>),
+    Fjall(Arc<fjall::FjallView>),
+}
+
+impl ShardView {
+    #[must_use]
+    pub fn rev(&self) -> u64 {
+        match self {
+            Self::Mem(s) => s.rev(),
+            Self::Fjall(v) => v.rev,
+        }
+    }
+
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<Arc<KeyEntry>> {
+        match self {
+            Self::Mem(s) => s.keys.map.get(key).cloned(),
+            Self::Fjall(v) => v.get(key),
+        }
+    }
+
+    #[must_use]
+    pub fn stats(&self) -> Stats {
+        match self {
+            Self::Mem(s) => s.stats(),
+            Self::Fjall(v) => v.stats,
+        }
+    }
+
+    /// # Errors
+    /// `NotFound` when the key does not exist.
+    pub fn history(&self, key: &str, q: &HistoryQuery) -> Result<Page<Entry, (Nanos, u32)>, Error> {
+        match self {
+            Self::Mem(s) => s.history(key, q),
+            Self::Fjall(v) => v.history(key, q),
+        }
+    }
+
+    pub(crate) fn range_raw(
+        &self,
+        range: TimeRange,
+        after: Option<&RangeCursor>,
+        n: usize,
+    ) -> Vec<(Key, Entry)> {
+        match self {
+            Self::Mem(s) => s.range_raw(range, after, n),
+            Self::Fjall(v) => v.range_raw(range, after, n),
+        }
+    }
+
+    #[must_use]
+    pub fn next_due(&self, n: usize) -> Vec<(Key, Entry)> {
+        match self {
+            Self::Mem(s) => s.next_due(n),
+            Self::Fjall(v) => v.next_due(n),
+        }
+    }
+
+    #[must_use]
+    pub fn first_due(&self) -> Option<Nanos> {
+        match self {
+            Self::Mem(s) => s.first_due(),
+            Self::Fjall(v) => v.first_due,
+        }
+    }
+
+    pub(crate) fn due_until(&self, t: Nanos) -> Vec<(Key, Nanos, u32)> {
+        match self {
+            Self::Mem(s) => s.due_until(t),
+            Self::Fjall(v) => v.due_until(t),
+        }
+    }
+
+    #[must_use]
+    pub fn keys(&self, prefix: &str, after: Option<&str>, limit: usize) -> Page<Key, Key> {
+        match self {
+            Self::Mem(s) => s.keys(prefix, after, limit),
+            Self::Fjall(v) => v.keys(prefix, after, limit),
+        }
+    }
+
+    #[must_use]
+    pub fn events(&self) -> &EventLog {
+        match self {
+            Self::Mem(s) => s.events(),
+            Self::Fjall(v) => &v.events,
+        }
+    }
+
+    #[must_use]
+    pub fn subs(&self) -> &Subs {
+        match self {
+            Self::Mem(s) => s.subs(),
+            Self::Fjall(v) => &v.subs,
+        }
+    }
+}
+
+/// Read handle of one shard, whatever the engine.
+#[derive(Clone, Debug)]
+pub enum ShardReader {
+    Mem(Reader),
+    Fjall(Arc<ArcSwap<fjall::FjallView>>),
+}
+
+impl ShardReader {
+    #[must_use]
+    pub fn load(&self) -> ShardView {
+        match self {
+            Self::Mem(r) => ShardView::Mem(r.load_full()),
+            Self::Fjall(r) => ShardView::Fjall(r.load_full()),
+        }
     }
 }
 
@@ -663,86 +856,102 @@ impl MemoryEngine {
     }
 
     fn apply_one(&mut self, op: Op, now: Nanos) -> Result<OpResult, Error> {
-        match op {
-            Op::Txn { conds, ops } => self.txn(conds, ops, now),
-            op => {
-                let rev = self.snap.rev + 1;
-                let (r, changed) = write(&mut self.snap, &self.limits, op, now, rev)?;
-                if changed {
-                    self.snap.rev = rev;
-                }
-                Ok(r)
+        apply_one(&mut self.snap, &self.limits, op, now)
+    }
+}
+
+/// Applies one op (a txn as a whole) and bumps the rev when it changed something.
+pub(crate) fn apply_one<K: KeyTable, I: IdxTable>(
+    s: &mut State<K, I>,
+    lim: &Limits,
+    op: Op,
+    now: Nanos,
+) -> Result<OpResult, Error> {
+    match op {
+        Op::Txn { conds, ops } => txn(s, lim, conds, ops, now),
+        op => {
+            let rev = s.rev + 1;
+            let (r, changed) = write(s, lim, op, now, rev)?;
+            if changed {
+                s.rev = rev;
             }
+            Ok(r)
         }
     }
+}
 
-    fn txn(&mut self, conds: Vec<Cond>, ops: Vec<Op>, now: Nanos) -> Result<OpResult, Error> {
-        if conds.len() + ops.len() > self.limits.txn_max_ops {
-            return Err(Error::TooLarge(format!(
-                "txn has {} parts, limit {}",
-                conds.len() + ops.len(),
-                self.limits.txn_max_ops
+fn txn<K: KeyTable, I: IdxTable>(
+    s: &mut State<K, I>,
+    lim: &Limits,
+    conds: Vec<Cond>,
+    ops: Vec<Op>,
+    now: Nanos,
+) -> Result<OpResult, Error> {
+    if conds.len() + ops.len() > lim.txn_max_ops {
+        return Err(Error::TooLarge(format!(
+            "txn has {} parts, limit {}",
+            conds.len() + ops.len(),
+            lim.txn_max_ops
+        )));
+    }
+    if ops.iter().any(|o| {
+        matches!(
+            o,
+            Op::Txn { .. }
+                | Op::RetentionSweep
+                | Op::Fire { .. }
+                | Op::SubCreate { .. }
+                | Op::SubDelete { .. }
+                | Op::SubAck { .. }
+                | Op::SubDlq { .. }
+        )
+    }) {
+        return Err(Error::InvalidArgument(
+            "a txn may not contain a txn or a retention sweep".into(),
+        ));
+    }
+    for c in &conds {
+        let cur = s.keys.get(&c.key);
+        let ok = match &c.check {
+            Check::ModRev(r) => cur.map_or(0, |k| k.mod_rev) == *r,
+            Check::Value(v) => cur.is_some_and(|k| k.latest().value == *v),
+        };
+        if !ok {
+            return Err(Error::Conflict(format!(
+                "txn condition failed on key {:?}",
+                c.key
             )));
         }
-        if ops.iter().any(|o| {
-            matches!(
-                o,
-                Op::Txn { .. }
-                    | Op::RetentionSweep
-                    | Op::Fire { .. }
-                    | Op::SubCreate { .. }
-                    | Op::SubDelete { .. }
-                    | Op::SubAck { .. }
-                    | Op::SubDlq { .. }
-            )
-        }) {
-            return Err(Error::InvalidArgument(
-                "a txn may not contain a txn or a retention sweep".into(),
-            ));
-        }
-        for c in &conds {
-            let cur = self.snap.get(&c.key);
-            let ok = match &c.check {
-                Check::ModRev(r) => cur.map_or(0, |k| k.mod_rev) == *r,
-                Check::Value(v) => cur.is_some_and(|k| k.latest().value == *v),
-            };
-            if !ok {
-                return Err(Error::Conflict(format!(
-                    "txn condition failed on key {:?}",
-                    c.key
-                )));
-            }
-        }
-        let backup = self.snap.clone(); // O(1): imbl shares structure
-        let rev = self.snap.rev + 1;
-        let mut changed = false;
-        let mut results = Vec::with_capacity(ops.len());
-        for op in ops {
-            match write(&mut self.snap, &self.limits, op, now, rev) {
-                Ok((r, c)) => {
-                    changed |= c;
-                    results.push(r);
-                }
-                Err(e) => {
-                    self.snap = backup;
-                    return Err(e);
-                }
-            }
-        }
-        if changed {
-            self.snap.rev = rev;
-        }
-        Ok(OpResult::Txn {
-            rev: self.snap.rev,
-            results,
-        })
     }
+    let backup = s.clone(); // O(1) for both engines: persistent collections
+    let rev = s.rev + 1;
+    let mut changed = false;
+    let mut results = Vec::with_capacity(ops.len());
+    for op in ops {
+        match write(s, lim, op, now, rev) {
+            Ok((r, c)) => {
+                changed |= c;
+                results.push(r);
+            }
+            Err(e) => {
+                *s = backup;
+                return Err(e);
+            }
+        }
+    }
+    if changed {
+        s.rev = rev;
+    }
+    Ok(OpResult::Txn {
+        rev: s.rev,
+        results,
+    })
 }
 
 /// Applies one non-txn op under `rev`. Returns the result and whether anything
 /// changed. Validates everything before the first change.
-fn write(
-    s: &mut Snapshot,
+fn write<K: KeyTable, I: IdxTable>(
+    s: &mut State<K, I>,
     lim: &Limits,
     op: Op,
     now: Nanos,
@@ -763,7 +972,7 @@ fn write(
             fire,
         } => put(s, lim, key, time, value, fire, None, true, now, rev),
         Op::Del { key } => {
-            let existed = s.remove_key(&key);
+            let existed = remove_key(s, &key);
             Ok((
                 OpResult::Deleted {
                     rev: if existed { rev } else { s.rev },
@@ -815,7 +1024,7 @@ fn write(
             let OpResult::Put { seq, .. } = r else {
                 unreachable!()
             };
-            let ke = Arc::make_mut(s.keys.get_mut(&*key).expect("just written"));
+            let ke = s.keys.get_mut(&key).expect("just written");
             ke.sched = Some(Arc::new(Repeat {
                 spec,
                 limits,
@@ -843,13 +1052,13 @@ fn write(
         Op::SubDlq { name, ids, action } => sub_op(s, rev, |log, subs| {
             subs::dlq(log, subs, &name, &ids, action)
         }),
-        Op::Txn { .. } => unreachable!("handled by MemoryEngine::txn"),
+        Op::Txn { .. } => unreachable!("handled by txn"),
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn put(
-    s: &mut Snapshot,
+fn put<K: KeyTable, I: IdxTable>(
+    s: &mut State<K, I>,
     lim: &Limits,
     key: Key,
     time: Nanos,
@@ -882,7 +1091,7 @@ fn put(
         EntryState::Silent
     };
 
-    let Some(cur) = s.keys.get(&*key) else {
+    let Some(cur) = s.keys.get(&key) else {
         let id = s.next_id;
         s.next_id += 1;
         let mode = mode.unwrap_or(if append { Mode::HISTORY } else { Mode::Single });
@@ -897,8 +1106,6 @@ fn put(
             Mode::Single => Entries::Single(e),
             Mode::History { .. } => Entries::History(OrdMap::unit((time, 0), e)),
         };
-        s.ids.insert(id, key.clone());
-        s.order.insert(key.clone());
         let ke = KeyEntry {
             id,
             mode,
@@ -911,7 +1118,7 @@ fn put(
             updated: now,
             sched: None,
         };
-        s.keys.insert(key, Arc::new(ke));
+        s.keys.insert(key, ke);
         return Ok((OpResult::Put { rev, time, seq: 0 }, true));
     };
 
@@ -935,7 +1142,7 @@ fn put(
         .ok_or_else(|| Error::Conflict(format!("key {key:?}: too many writes (seq overflow)")))?;
 
     // One traversal: copy-on-write the path and the entry in place.
-    let ke = Arc::make_mut(s.keys.get_mut(&*key).expect("checked above"));
+    let ke = s.keys.get_mut(&key).expect("checked above");
     ke.next_seq = next_seq;
     if !append {
         cancel_repeat(&mut s.idx, ke); // a plain set is a one-off
@@ -969,7 +1176,12 @@ fn put(
 
 /// Applies history retention; never removes `keep` (the entry just written).
 /// Returns how many entries were removed.
-fn retention(idx: &mut TimeIdx, ke: &mut KeyEntry, now: Nanos, keep: Option<(Nanos, u32)>) -> u64 {
+fn retention<I: IdxTable>(
+    idx: &mut I,
+    ke: &mut KeyEntry,
+    now: Nanos,
+    keep: Option<(Nanos, u32)>,
+) -> u64 {
     let Mode::History {
         max_entries,
         max_age_ns,
@@ -1024,8 +1236,8 @@ fn has_expired(ke: &KeyEntry, now: Nanos) -> bool {
     }
 }
 
-fn del_entry(
-    s: &mut Snapshot,
+fn del_entry<K: KeyTable, I: IdxTable>(
+    s: &mut State<K, I>,
     key: &str,
     time: Nanos,
     seq: u32,
@@ -1033,6 +1245,7 @@ fn del_entry(
     rev: u64,
 ) -> Result<(OpResult, bool), Error> {
     let ke = s
+        .keys
         .get(key)
         .ok_or_else(|| Error::NotFound(format!("key {key:?}")))?;
     if ke.entry(time, seq).is_none() {
@@ -1042,10 +1255,10 @@ fn del_entry(
         )));
     }
     if ke.len() == 1 {
-        s.remove_key(key);
+        remove_key(s, key);
         return Ok((OpResult::Deleted { rev, existed: true }, true));
     }
-    let ke = Arc::make_mut(s.keys.get_mut(key).expect("checked above"));
+    let ke = s.keys.get_mut(key).expect("checked above");
     if let Entries::History(m) = &mut ke.entries
         && let Some(e) = m.remove(&(time, seq))
     {
@@ -1060,24 +1273,18 @@ fn del_entry(
     Ok((OpResult::Deleted { rev, existed: true }, true))
 }
 
-/// ponytail: scans every key each sweep (O(keys)); keep a set of keys with
-/// `max_age` if sweeps show up in profiles.
-fn sweep(s: &mut Snapshot, now: Nanos, rev: u64) -> Result<(OpResult, bool), Error> {
-    let expired: Vec<Key> = s
-        .keys
-        .iter()
-        .filter(|(_, ke)| has_expired(ke, now))
-        .map(|(k, _)| k.clone())
-        .collect();
+fn sweep<K: KeyTable, I: IdxTable>(
+    s: &mut State<K, I>,
+    now: Nanos,
+    rev: u64,
+) -> Result<(OpResult, bool), Error> {
+    let expired = s.keys.expired(now);
     let mut removed = 0;
     for key in expired {
-        let ke = Arc::make_mut(s.keys.get_mut(&key).expect("collected above"));
+        let ke = s.keys.get_mut(&key).expect("collected above");
         removed += retention(&mut s.idx, ke, now, None);
         if ke.is_empty() {
-            let id = ke.id;
             s.keys.remove(&key);
-            s.ids.remove(&id);
-            s.order.remove(&key);
         } else {
             ke.mod_rev = rev;
             ke.version += 1;
@@ -1094,13 +1301,13 @@ fn sweep(s: &mut Snapshot, now: Nanos, rev: u64) -> Result<(OpResult, bool), Err
 }
 
 /// Removes a key's schedule; its pending occurrence (history keys) goes silent.
-fn cancel_repeat(idx: &mut TimeIdx, ke: &mut KeyEntry) {
+fn cancel_repeat<I: IdxTable>(idx: &mut I, ke: &mut KeyEntry) {
     let Some(r) = ke.sched.take() else { return };
     if let Entries::History(m) = &mut ke.entries
         && let Some(e) = m.get_mut(&r.next)
         && e.state == EntryState::Pending
     {
-        idx.due.remove(&(e.time, ke.id, e.seq));
+        idx.remove_due((e.time, ke.id, e.seq));
         e.state = EntryState::Silent;
     }
 }
@@ -1110,8 +1317,8 @@ fn cancel_repeat(idx: &mut TimeIdx, ke: &mut KeyEntry) {
 /// replaced since the scheduler saw them) are skipped. Only the entry a
 /// schedule owns (`Repeat::next`) advances it; other pending entries of the
 /// key fire as one-offs.
-fn fire(
-    s: &mut Snapshot,
+fn fire<K: KeyTable, I: IdxTable>(
+    s: &mut State<K, I>,
     lim: &Limits,
     items: Vec<(Key, Nanos, u32)>,
     catch_up: Option<CatchUp>,
@@ -1122,6 +1329,7 @@ fn fire(
     let mut touched = false;
     for (key, time, seq) in items {
         let pending = s
+            .keys
             .get(&key)
             .and_then(|ke| ke.entry(time, seq))
             .is_some_and(|e| e.state == EntryState::Pending);
@@ -1129,9 +1337,9 @@ fn fire(
             continue;
         }
         touched = true;
-        let ke = Arc::make_mut(s.keys.get_mut(&*key).expect("checked"));
+        let ke = s.keys.get_mut(&key).expect("checked");
         let id = ke.id;
-        s.idx.due.remove(&(time, id, seq));
+        s.idx.remove_due((time, id, seq));
         let value = ke.entry(time, seq).expect("checked").value.clone();
         let sched = ke.sched.clone().filter(|r| r.next == (time, seq));
         // What fires now, how many were missed, and the next due time.
@@ -1250,14 +1458,15 @@ fn fire(
     )
 }
 
-fn defer(
-    s: &mut Snapshot,
+fn defer<K: KeyTable, I: IdxTable>(
+    s: &mut State<K, I>,
     key: &str,
     to: Nanos,
     now: Nanos,
     rev: u64,
 ) -> Result<(OpResult, bool), Error> {
     let ke = s
+        .keys
         .get(key)
         .ok_or_else(|| Error::NotFound(format!("key {key:?}")))?;
     let target = match &ke.sched {
@@ -1277,7 +1486,7 @@ fn defer(
     let next_seq = seq
         .checked_add(1)
         .ok_or_else(|| Error::Conflict(format!("key {key:?}: too many writes (seq overflow)")))?;
-    let ke = Arc::make_mut(s.keys.get_mut(key).expect("checked"));
+    let ke = s.keys.get_mut(key).expect("checked");
     let id = ke.id;
     let old = ke.entry(target.0, target.1).expect("checked").clone();
     s.idx.remove(id, &old);
@@ -1305,8 +1514,8 @@ fn defer(
 }
 
 /// Runs a subscription op; changed when it reports a count above 0.
-fn sub_op(
-    s: &mut Snapshot,
+fn sub_op<K: KeyTable, I: IdxTable>(
+    s: &mut State<K, I>,
     rev: u64,
     f: impl FnOnce(&EventLog, &mut Subs) -> Result<u64, Error>,
 ) -> Result<(OpResult, bool), Error> {

@@ -10,6 +10,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+fjall.workspace = true
 arc-swap.workspace = true
 crc32c.workspace = true
 fail.workspace = true

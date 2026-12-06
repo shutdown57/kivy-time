@@ -345,7 +345,7 @@ async fn handle(ctx: &Ctx, id: u32, req: Request, tx: &Tx, credit: Option<Arc<Se
             results(db.submit(ops, d).await)
         }
         Request::Get { key } => {
-            Response::Key(db.view().get(&key).map(|ke| (key.clone(), ke.clone())))
+            Response::Key(db.view().get(&key).map(|ke| (key.clone(), (*ke).clone())))
         }
         Request::History {
             key,

@@ -11,10 +11,20 @@ use proptest::prelude::*;
 /// Far in the future: entries stay `Pending` whatever the clock says.
 const T0: i64 = 4_000_000_000_000_000_000;
 
+/// `LOOP_TEST_ENGINE=fjall` runs these tests on the fjall engine.
+fn engine() -> loop_core::Engine {
+    if std::env::var("LOOP_TEST_ENGINE").as_deref() == Ok("fjall") {
+        loop_core::Engine::Fjall
+    } else {
+        loop_core::Engine::Memory
+    }
+}
+
 fn cfg() -> DbConfig {
     DbConfig {
         store: StoreConfig {
             segment_bytes: 64 << 10,
+            engine: engine(),
             ..StoreConfig::default()
         },
         ..DbConfig::default()

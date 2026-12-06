@@ -162,3 +162,18 @@ cost is mostly per batch: deeper pipelines go past 1M ops/s, and `-P 16` does
 not yet. `redis-benchmark` isn't installed here. With it the client would run in
 a separate process, on cores the server doesn't use. Merging batches from
 several connections into one `submit` (P16) is the next step.
+
+## fjall vs memory engine (P12)
+
+`cargo test --release -p loop-core --test fjall bench -- --ignored --nocapture`:
+4 shards, async durability, one client submitting 1000-op batches one after the
+other, 100,000 keys with 100-byte values, 16-core desktop, tmpfs.
+
+| Engine | ops/s |
+|---|---|
+| memory | 0.42M |
+| fjall | 0.26M |
+
+The first fjall version did 39k ops/s: every batch re-scanned the tombstones
+that replaced entries leave at the head of the `due` index. Due scans now seek
+from a lower bound kept in memory.

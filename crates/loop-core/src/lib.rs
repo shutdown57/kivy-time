@@ -19,7 +19,11 @@ pub mod time;
 pub mod value;
 pub mod wal;
 
-pub use engine::{HistoryQuery, Limits, MemoryEngine, Page, RangeCursor, Reader, Snapshot, Stats};
+pub use engine::fjall::{FjallStore, FjallView};
+pub use engine::{
+    HistoryQuery, Limits, MemoryEngine, Page, RangeCursor, Reader, ShardReader, ShardView,
+    Snapshot, Stats,
+};
 pub use entry::{Check, Cond, Entry, EntryState, Key, KeyEntry, KeyId, Mode, Op, OpResult, Repeat};
 pub use error::Error;
 pub use events::{
@@ -28,7 +32,9 @@ pub use events::{
 pub use reshard::{ReshardReport, reshard};
 pub use scheduler::{SchedulerConfig, TestClock};
 pub use shard::{Db, DbConfig, DurabilityMode, Request, Results, View};
-pub use store::{DataDir, OpenError, RecoveryMode, RecoveryReport, Store, StoreConfig, verify_dir};
+pub use store::{
+    DataDir, Engine, OpenError, RecoveryMode, RecoveryReport, Store, StoreConfig, verify_dir,
+};
 pub use subs::{Deliver, DlqAction, SubConfig, SubInfo, SubState};
 pub use value::Value;
 pub use wal::{Durability, FlushLimits};

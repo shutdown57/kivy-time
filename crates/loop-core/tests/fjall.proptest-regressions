@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d1f631b08aac062dd8af1229ea0d1f61ce0d70b721535bd6d2035986106c111f # shrinks to steps = [Op(SubCreate { name: "s1", cfg: SubConfig { filter: Prefix(""), ack_wait: 30s, max_inflight: 1000, max_deliveries: 5, backoff: [1s, 5s, 30s, 300s], ordered_per_key: false, deliver: All } }), Reopen]
+cc 444b93d9573f8e59577bac1f50d03a4343f8ecf3f5b41bd164fd771ea1294db3 # shrinks to steps = [Op(Append { key: "a", time: Nanos(0), value: Int(0), fire: true }), Fire, Tick(11), Op(Txn { conds: [], ops: [Set { key: "a", time: Nanos(0), value: Int(0), fire: true, mode: Some(History { max_entries: None, max_age_ns: None }) }] }), Tick(10), Fire, Reopen]
