@@ -17,7 +17,7 @@ use tokio::sync::watch;
 const MS: i64 = 1_000_000;
 
 struct Server {
-    _dir: tempfile::TempDir,
+    _dir: Option<tempfile::TempDir>,
     path: PathBuf,
     stop: watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
@@ -26,9 +26,16 @@ struct Server {
 
 async fn server(tweak: impl FnOnce(&mut Config)) -> Server {
     let dir = tempfile::tempdir().unwrap();
+    let mut s = server_at(dir.path(), tweak).await;
+    s._dir = Some(dir);
+    s
+}
+
+/// A server on `root` (data and socket inside), e.g. to restart it.
+async fn server_at(root: &std::path::Path, tweak: impl FnOnce(&mut Config)) -> Server {
     let mut cfg = Config::default();
-    cfg.server.data_dir = Some(dir.path().join("data"));
-    cfg.unix.path = Some(dir.path().join("loop.sock"));
+    cfg.server.data_dir = Some(root.join("data"));
+    cfg.unix.path = Some(root.join("loop.sock"));
     cfg.storage.shards = 2;
     tweak(&mut cfg);
     let c = cfg.clone();
@@ -46,7 +53,7 @@ async fn server(tweak: impl FnOnce(&mut Config)) -> Server {
     let (stop, rx) = watch::channel(false);
     let task = tokio::spawn(unix::run(l, Arc::new(unix::Ctx::new(db.clone(), &cfg)), rx));
     Server {
-        _dir: dir,
+        _dir: None,
         path,
         stop,
         task,
@@ -303,4 +310,95 @@ async fn graceful_drain_ends_streams() {
         .await
         .unwrap()
         .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resume_survives_a_restart() {
+    use loop_client::{Backoff, Resume};
+    let root = tempfile::tempdir().unwrap();
+    let now = || Nanos::now().0;
+    let s = server_at(root.path(), |_| {}).await;
+    let c = Client::connect(&s.path, None).await.unwrap();
+    let mut r = Resume::new(
+        &s.path,
+        None,
+        Filter::Prefix("".into()),
+        loop_core::Cursor::default(),
+        8,
+    )
+    .with_backoff(Backoff {
+        first: Duration::from_millis(20),
+        max: Duration::from_millis(100),
+        tries: 100,
+    });
+    c.write_one(set("a", now() + 10 * MS, true), Durability::Group)
+        .await
+        .unwrap();
+    let Response::Event(e) = r.next().await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(&*e.key, "a");
+
+    // Stop the server; the watch reconnects in the background meanwhile.
+    s.stop.send(true).unwrap();
+    s.task.await.unwrap();
+    drop((c, s.db));
+    let h = tokio::spawn(async move { r.next().await.map(|x| (x, r)) });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let s = server_at(root.path(), |_| {}).await;
+    let c = Client::connect(&s.path, None).await.unwrap();
+    c.write_one(set("b", now() + 10 * MS, true), Durability::Group)
+        .await
+        .unwrap();
+    let (got, r) = tokio::time::timeout(Duration::from_secs(10), h)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let Response::Event(e) = got else {
+        panic!("{got:?}")
+    };
+    assert_eq!(&*e.key, "b", "resumed after a, without repeating it");
+    assert!(!r.cursor().to_string().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_gives_up_on_permanent_errors() {
+    use loop_client::{Backoff, retry};
+    let s = server(|_| {}).await;
+    let c = Client::connect(&s.path, None).await.unwrap();
+    let mut calls = 0;
+    let b = Backoff {
+        first: Duration::from_millis(1),
+        max: Duration::from_millis(2),
+        tries: 5,
+    };
+    // INVALID_ARGUMENT: not retried.
+    let e = retry(b, || {
+        calls += 1;
+        c.write_one(set("", 1, false), Durability::Default)
+    })
+    .await
+    .unwrap_err();
+    assert_eq!((e.code(), calls), (Code::InvalidArgument, 1));
+    // A connection to nothing: transient, retried `tries` times.
+    let mut calls = 0;
+    let gone = s.path.with_file_name("nothing.sock");
+    let e = retry(b, || {
+        calls += 1;
+        Client::connect(&gone, None)
+    })
+    .await
+    .unwrap_err();
+    assert!(e.is_transient());
+    assert_eq!(calls, 5);
+    let r = c
+        .write_retry(
+            vec![set("x", 1, false), set("", 1, false)],
+            Durability::Default,
+            b,
+        )
+        .await
+        .unwrap();
+    assert!(r[0].is_ok() && r[1].is_err());
 }

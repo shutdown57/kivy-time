@@ -87,7 +87,8 @@ Paged routes accept `limit` (at most `[limits] list_max`) and return `{items, ne
 - `POST /v1/batch` takes `{"ops": [op]}` and applies each op on its own. The response is `{"results": [{"ok": {...}} | {"error": problem}]}`.
 - An op is `{"op": "set"|"append"|"del"|"del_entry"|"defer", "key": ..., ...}`. `set` and `append` take the write body fields; `del_entry` takes `entry_id`; `defer` takes `to`.
 - **`Idempotency-Key`:**
-  - The first response for a (token, key) pair is kept for `[http] idempotency_ttl_secs` and replayed, with `Idempotency-Replayed: true`.
+  - Accepted on `POST /v1/txn` and `POST /v1/batch`.
+  - The first response for a (token, key) pair is kept for `[http] idempotency_ttl_secs` and replayed, with `Idempotent-Replayed: true`.
   - The same key with a different body returns `422`; a key whose request is still running returns `409`.
   - Kept responses are stored in memory, so they are lost on restart.
 

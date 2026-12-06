@@ -1,5 +1,17 @@
 //! Rust client for `loop` over the Unix socket. Requests are pipelined: any
 //! number can be in flight on one connection.
+//!
+//! - [`Client`]: every request; [`Client::watch`] streams due events with
+//!   credit-based flow control.
+//! - [`Resume`]: a watch that reconnects and resumes after its last event.
+//! - [`retry`], [`Client::write_retry`], [`Backoff`]: retries on transient
+//!   errors (`OVERLOADED`, `UNAVAILABLE`, `RATE_LIMITED`, `TIMEOUT`, a lost
+//!   connection).
+//! - [`loop_core`] is re-exported: the types (`Op`, `Value`, `Filter`,
+//!   `Cursor`; `time::Nanos` converts to and from `jiff::Timestamp`), and
+//!   `Db` to run `loop` inside your own process.
+//!
+//! Examples: `examples/rust/` (`cargo run -p loop-client --example client`).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -7,6 +19,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// The core types (`Op`, `Value`, `Filter`, `Cursor`, `Nanos`, …) and the
+/// embedded database (`Db`), so one dependency is enough.
+pub use loop_core;
 pub use loop_proto::{Code, Durability, Response, WireError};
 use loop_proto::{Frame, Hello, Request, VERSION, Welcome, check_len};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader, BufWriter};
@@ -33,6 +48,16 @@ pub enum ClientError {
 }
 
 impl ClientError {
+    /// Worth retrying after a pause: `OVERLOADED`, `UNAVAILABLE`,
+    /// `RATE_LIMITED`, `TIMEOUT`, and a lost connection.
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        matches!(
+            self.code(),
+            Code::Overloaded | Code::Unavailable | Code::RateLimited | Code::Timeout
+        )
+    }
+
     /// The error table code (`Unavailable` for connection problems).
     #[must_use]
     pub fn code(&self) -> Code {
@@ -45,6 +70,59 @@ impl ClientError {
 }
 
 type Result<T> = std::result::Result<T, ClientError>;
+
+/// Exponential backoff with jitter: `first`, doubling up to `max`, for at
+/// most `tries` attempts in all.
+#[derive(Clone, Copy, Debug)]
+pub struct Backoff {
+    pub first: Duration,
+    pub max: Duration,
+    pub tries: u32,
+}
+
+impl Default for Backoff {
+    fn default() -> Self {
+        Self {
+            first: Duration::from_millis(50),
+            max: Duration::from_secs(5),
+            tries: 10,
+        }
+    }
+}
+
+impl Backoff {
+    /// The pause before attempt `n + 1` (between half and all of the step).
+    #[must_use]
+    pub fn delay(&self, n: u32) -> Duration {
+        let step = self.first.saturating_mul(1 << n.min(20)).min(self.max);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        step / 2 + step.mul_f64(f64::from(nanos % 1000) / 2000.0)
+    }
+}
+
+/// Runs `f` until it succeeds, fails with an error that is not transient,
+/// or `b.tries` attempts have failed.
+///
+/// # Errors
+/// The last error.
+pub async fn retry<T, F, Fut>(b: Backoff, mut f: F) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let mut n = 0;
+    loop {
+        match f().await {
+            Err(e) if e.is_transient() && n + 1 < b.tries => {
+                tokio::time::sleep(b.delay(n)).await;
+                n += 1;
+            }
+            r => return r,
+        }
+    }
+}
 
 enum Waiter {
     One(oneshot::Sender<Response>),
@@ -198,6 +276,55 @@ impl Client {
         match self.call(&Request::Write { durability, ops }).await? {
             Response::Results(r) => Ok(r),
             r => Err(unexpected(&r)),
+        }
+    }
+
+    /// `write`, resending the ops that failed with a transient error (and
+    /// the whole batch when the call itself failed) as `b` allows. Results
+    /// are in op order. Resent ops may apply twice if a reply was lost:
+    /// use it for ops that are safe to repeat (`Set` of a single key, `Del`).
+    ///
+    /// # Errors
+    /// The call kept failing.
+    pub async fn write_retry(
+        &self,
+        ops: Vec<Op>,
+        durability: Durability,
+        b: Backoff,
+    ) -> Result<Vec<std::result::Result<OpResult, WireError>>> {
+        let mut out: Vec<Option<std::result::Result<OpResult, WireError>>> = vec![None; ops.len()];
+        let mut todo: Vec<usize> = (0..ops.len()).collect();
+        let mut n = 0;
+        loop {
+            let batch = todo.iter().map(|&i| ops[i].clone()).collect();
+            let res = match self.write(batch, durability).await {
+                Ok(r) => r,
+                Err(e) if e.is_transient() && n + 1 < b.tries => {
+                    tokio::time::sleep(b.delay(n)).await;
+                    n += 1;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            let mut again = Vec::new();
+            for (i, r) in todo.iter().zip(res) {
+                let transient = r
+                    .as_ref()
+                    .is_err_and(|e| ClientError::from(e.clone()).is_transient());
+                if transient && n + 1 < b.tries {
+                    again.push(*i);
+                }
+                out[*i] = Some(r);
+            }
+            if again.is_empty() {
+                return Ok(out
+                    .into_iter()
+                    .map(|r| r.expect("every op answered"))
+                    .collect());
+            }
+            todo = again;
+            tokio::time::sleep(b.delay(n)).await;
+            n += 1;
         }
     }
 
@@ -512,6 +639,93 @@ fn boolean(r: Response) -> Result<bool> {
     match r {
         Response::Bool(b) => Ok(b),
         r => Err(unexpected(&r)),
+    }
+}
+
+/// A watch that survives disconnects and server restarts: it reconnects
+/// with backoff and resumes after the last event it returned, so no event
+/// is missed or repeated (unless the server no longer holds it: then
+/// `Reset` comes first).
+#[derive(Debug)]
+pub struct Resume {
+    path: std::path::PathBuf,
+    token: Option<String>,
+    filter: Filter,
+    cursor: Cursor,
+    window: u32,
+    backoff: Backoff,
+    cur: Option<Watch>,
+}
+
+impl Resume {
+    /// Starts after `from` (`Cursor::default()`: everything retained).
+    #[must_use]
+    pub fn new(
+        path: &Path,
+        token: Option<String>,
+        filter: Filter,
+        from: Cursor,
+        window: u32,
+    ) -> Self {
+        Self {
+            path: path.to_owned(),
+            token,
+            filter,
+            cursor: from,
+            window,
+            backoff: Backoff::default(),
+            cur: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_backoff(mut self, b: Backoff) -> Self {
+        self.backoff = b;
+        self
+    }
+
+    /// Where the stream is: save it to resume later with `new`.
+    #[must_use]
+    pub fn cursor(&self) -> &Cursor {
+        &self.cursor
+    }
+
+    /// The next `Event`, `Lagged` or `Reset`.
+    ///
+    /// # Errors
+    /// A non-transient error, or the server stayed unreachable for every
+    /// backoff attempt.
+    pub async fn next(&mut self) -> Result<Response> {
+        let mut n = 0;
+        loop {
+            if self.cur.is_none() {
+                let w = match Client::connect(&self.path, self.token.clone()).await {
+                    Ok(c) => c.watch(self.filter.clone(), Some(self.cursor.clone()), self.window),
+                    Err(e) => Err(e),
+                };
+                match w {
+                    Ok(w) => self.cur = Some(w),
+                    Err(e) if e.is_transient() && n + 1 < self.backoff.tries => {
+                        tokio::time::sleep(self.backoff.delay(n)).await;
+                        n += 1;
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            match self.cur.as_mut().expect("connected").next().await {
+                Ok(Some(r)) => {
+                    if let Response::Event(e) = &r {
+                        self.cursor.advance(e);
+                    }
+                    return Ok(r);
+                }
+                // The server ended the stream (shutdown) or the connection broke.
+                Ok(None) => self.cur = None,
+                Err(e) if e.is_transient() => self.cur = None,
+                Err(e) => return Err(e),
+            }
+        }
     }
 }
 

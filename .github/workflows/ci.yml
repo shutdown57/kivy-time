@@ -43,6 +43,19 @@ jobs:
         env:
           LOOP_TEST_ENGINE: fjall
 
+  examples:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24 # global fetch and WebSocket
+      - run: sudo apt-get install -y redis-tools
+      # Every example against a fresh server (Rust, Python, Node, shell).
+      - run: examples/run.sh
+
   msrv:
     runs-on: ubuntu-24.04
     steps:

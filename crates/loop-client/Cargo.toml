@@ -13,12 +13,20 @@ workspace = true
 loop-core.workspace = true
 loop-proto.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "net", "rt", "sync"] }
+tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
 
 [dev-dependencies]
 loop-server.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+
+[[example]]
+name = "embedded"
+path = "../../examples/rust/embedded.rs"
+
+[[example]]
+name = "client"
+path = "../../examples/rust/client.rs"
 
 [[bench]]
 name = "pipeline"

@@ -1142,6 +1142,27 @@ loop set|append|get|history|del|cas|exists|at|range|next|keys|defer|watch|ack|na
 
 **Done when:** client integration tests pass, and every example runs in CI against a fresh server.
 
+**Built in P14 (rev 3): client SDK and examples.**
+- **`loop-client`:**
+  - `Backoff` (exponential, jitter) + `retry(b, f)` on `ClientError::is_transient` (`OVERLOADED`, `UNAVAILABLE`, `RATE_LIMITED`, `TIMEOUT`, a lost connection).
+  - `Client::write_retry` resends only the ops that failed transiently. Documented as for repeat-safe ops: the socket protocol has no idempotency keys.
+  - `Resume`: a watch that reconnects with backoff and resumes from its cursor. Tested across a real server restart; a mutation without the cursor advance repeats the event.
+  - Credit flow control was already in `Watch`. `loop_core` is re-exported (types, `Nanos` ↔ jiff, embedded `Db`). The CLI already ran on `loop-client`.
+- **Not done:**
+  - No `socket` / `http` / `embedded` cargo features: there is no Rust HTTP client to split off, and the types come from `loop-core`. Add an HTTP client and the split when a Rust user needs HTTP.
+  - `cargo-semver-checks`: nothing is published yet (P15).
+- **Examples** (`examples/`), dependency-free:
+  - Rust: `embedded`, `client` (cargo examples of `loop-client`).
+  - Python (stdlib): HTTP + `Idempotency-Key` on `/v1/batch` + SSE; RESP `LOOP.SUB.READ`/`ACK` with an inlined RESP client; a Standard Webhooks receiver (HMAC check inlined).
+  - Node: `fetch` + ticket + WebSocket (Node has no global `EventSource`); RESP over `net`; a webhook receiver.
+  - Shell: curl (+SSE), the CLI, redis-cli.
+  - `httpx` / `redis-py` / `standardwebhooks` / `ioredis` equivalents are named in the README instead of required.
+- **`examples/run.sh`:** a fresh server with a token, HTTP, RESP and two webhook endpoints (`allow_hosts = ["127.0.0.1"]`); runs every example and skips missing runtimes.
+  - CI job `examples` (Node 24, `redis-tools`).
+  - Locally 10/11 pass; redis-cli is not installed here, so `shell/redis-cli.sh` has only been written, not run.
+  - A wrong webhook secret fails the receiver (mutation-checked).
+- **Doc fix:** the replay header is `Idempotent-Replayed` (docs said `Idempotency-Replayed`), and idempotency keys apply to `/v1/batch` and `/v1/txn` only.
+
 ### P15: Operations, packaging, release, docs
 **systemd** (`loop.service` and a user variant):
 - `Type=notify`, `Restart=always`, `LimitNOFILE=1048576`
