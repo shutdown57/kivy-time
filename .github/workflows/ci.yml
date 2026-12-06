@@ -36,7 +36,7 @@ jobs:
       # io_uring path (falls back to std I/O where the runner refuses io_uring).
       - run: cargo test -p loop-core --features io-uring,failpoints --test uring --test crash --lib
       # The Db-level suites again on the fjall engine.
-      - run: cargo test -p loop-core --test db --test subs --test scheduler
+      - run: cargo test -p loop-core --test db --test subs --test scheduler --test backup
         env:
           LOOP_TEST_ENGINE: fjall
       - run: cargo test -p loop-cli --test e2e_cli

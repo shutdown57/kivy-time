@@ -468,6 +468,18 @@ impl Client {
         }
     }
 
+    /// Backs up a consistent cut into `dir` (an absolute path on the
+    /// server that must not exist); one rev per shard.
+    ///
+    /// # Errors
+    /// See `call`.
+    pub async fn backup(&self, dir: &str) -> Result<Vec<u64>> {
+        match self.call(&Request::Backup { dir: dir.into() }).await? {
+            Response::Revs(v) => Ok(v),
+            r => Err(unexpected(&r)),
+        }
+    }
+
     /// # Errors
     /// See `call`.
     pub async fn dlq_apply(&self, name: &str, ids: Vec<EventId>, action: DlqAction) -> Result<u64> {

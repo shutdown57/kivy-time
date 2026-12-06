@@ -120,9 +120,27 @@ With the memory engine, entry values of at least `storage.vlog_threshold_bytes` 
   - A read that fails or fails its checksum stops that reader, or the shard's writer when an entry fires. The log is written once and fsynced, so that means a damaged disk.
   - `get` on a history key reads all of its moved values. Read long histories page by page.
 - **Garbage collection:** in the same snapshot job, the live values of any segment less than half live are copied into the new segment.
-- **Deleting:** a segment is deleted when no retained snapshot lists it in its `.segs` file. Backups (P13) will pin segments the same way.
+- **Deleting:** a segment is deleted when no retained snapshot lists it in its `.segs` file. Backups don't refer to segments: they inline values.
 
 Moving a value changes no revision and writes no WAL record. Recovery gives the same state: the snapshot's pointers plus the WAL's inline values. `loop admin reshard` inlines values.
+
+## Backup and restore
+
+`loop admin backup DIR` (or `POST /v1/admin/backup`) runs while the server is live:
+
+1. **Cut:** every shard writer finishes its current batch, takes an O(1) view of its state and waits at a barrier until all shards have one. Writes pause for about as long as the longest batch. The cut is consistent: if a write was acknowledged before another one began, a backup holding the second also holds the first, on any shard.
+2. **Write:** each shard's view goes into `DIR/shard-<i>/snap/<rev>.snap`, in the snapshot format, with value-log values inlined. Then `DIR/BACKUP.json` is written, last: engine, shard count, the cut's revs, a content checksum and each file's size and xxh3. A backup without `BACKUP.json` is incomplete.
+
+`DIR` must be an absolute path that doesn't exist yet. The server process writes it, with mode 0600 files.
+
+`loop admin restore DIR --data-dir X [--engine memory|fjall]` runs offline:
+
+1. checks every file against `BACKUP.json` and refuses a newer format
+2. builds the data directory in `X.restore-tmp`, with the backup's engine or the one given (so it also moves data between engines)
+3. reopens it and compares its content checksum with the backup's
+4. fsyncs and renames it to `X`, which must not exist
+
+Limits: a fjall shard is read into memory to write its backup, and restore reads each snapshot file whole.
 
 ## The fjall engine
 

@@ -393,6 +393,19 @@ impl Snapshot {
         )
     }
 
+    /// This snapshot with every value-log pointer replaced by its value.
+    /// O(1) plus the keys that have pointers (indexes don't change).
+    pub(crate) fn inlined(&self) -> Self {
+        let mut s = self.clone();
+        for (k, ke) in &self.keys.map {
+            let r = resolved_key(ke);
+            if !Arc::ptr_eq(&r, ke) {
+                s.keys.map.insert(k.clone(), r);
+            }
+        }
+        s
+    }
+
     /// Rebuilds a snapshot (all indexes) from a snapshot file's contents.
     pub(crate) fn from_parts(
         rev: u64,

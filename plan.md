@@ -1085,6 +1085,26 @@ loop set|append|get|history|del|cas|exists|at|range|next|keys|defer|watch|ack|na
 - export → import round-trip is identical
 - migration of v1 fixtures; a downgrade attempt is refused
 
+**Built in P13a (rev 3): backup and restore** (`loop-core/src/backup.rs`, `Db::cut`, `Db::backup`).
+- **Barrier:** `Db::cut` queues a `Ctl::Cut` on every shard's control lane (the snapshot lane, generalized). Each writer, after its current batch, replies with its O(1) view and waits at a `std::sync::Barrier` until all shards have one.
+  - Consistent: a write acknowledged before another began is in any cut that holds the second.
+  - Nudges use `try_send` (no await), so a dropped caller can't leave the barrier half-armed.
+  - No `BackupBarrier` WAL op: the views are the cut.
+- **Backup = fresh snapshots, not copied snapshot+WAL:** `DIR/shard-<i>/snap/<rev>.snap` with values inlined (`Snapshot::inlined`; nothing to pin in the value log), then `BACKUP.json` last: format, version, engine, shards, revs, content checksum (reshard's digest), per-file size + xxh3.
+  - fjall shards are dumped with `FjallView::to_snapshot` (in RAM: ponytail note).
+  - Absolute paths only; the directory must not exist (400 / `INVALID_ARGUMENT`).
+- **Restore** (offline, `loop admin restore DIR --data-dir X [--engine]`):
+  - checks the files and refuses a newer format;
+  - builds `X.restore-tmp` with either engine (fjall via `FjallStore::ingest`: one commit of the whole snapshot), so it also converts between engines;
+  - reopens it, compares the content checksum, then renames.
+- **Surfaces:** proto `Backup { dir }` (kind 25) → `Revs`; `POST /v1/admin/backup` → `BACKUP.json`; `loop admin backup DIR` (online), `loop admin restore` (offline).
+- **Tests:**
+  - backup under load (a causal chain + noise, value-log values) → restore into both engines: exact revs, key count, the chain is a prefix, inlined values, writable;
+  - 300 cuts under load over 16 shards, each checked for chain gaps (a missing barrier fails about 3 runs in 5);
+  - damaged file, newer format, relative path, existing directory refused;
+  - CLI e2e backup → restore → serve; HTTP scope + 400.
+- **Fixed:** a race in `subs.rs` `watch_resume_and_reset` (read before routing; it failed under load).
+
 ### P14: Client SDK and examples (`loop-client`, `examples/`)
 **`loop-client`:**
 - cargo features `socket`, `http`, `embedded` (an HTTP-only user doesn't pull in loop-core)

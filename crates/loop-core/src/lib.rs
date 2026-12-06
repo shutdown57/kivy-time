@@ -1,5 +1,6 @@
 //! Storage engine, time, schedules and events for `loop`.
 
+pub mod backup;
 pub mod codec;
 pub mod engine;
 pub mod entry;

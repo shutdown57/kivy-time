@@ -61,6 +61,13 @@ impl Engine {
             Self::Fjall => "fjall",
         }
     }
+
+    #[must_use]
+    pub fn from_name(s: &str) -> Option<Self> {
+        [Self::Memory, Self::Fjall]
+            .into_iter()
+            .find(|e| e.name() == s)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -150,7 +157,7 @@ impl DataDir {
         })
     }
 
-    fn shard_dir(&self, shard: u16) -> PathBuf {
+    pub(crate) fn shard_dir(&self, shard: u16) -> PathBuf {
         self.path.join(format!("shard-{shard}"))
     }
 }

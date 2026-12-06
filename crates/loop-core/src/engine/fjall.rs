@@ -289,6 +289,31 @@ impl FjallView {
         logged(dec_key_entry(&v), key).map(Arc::new)
     }
 
+    /// The whole shard as an in-memory snapshot (backups).
+    ///
+    /// # Errors
+    /// A read or decoding error.
+    ///
+    /// ponytail: holds every key in RAM at once; stream keys into the
+    /// snapshot writer if fjall backups outgrow memory.
+    pub(crate) fn to_snapshot(&self, shard: u16) -> Result<super::Snapshot, String> {
+        let mut keys = Vec::new();
+        let mut next_id = 0;
+        for g in self.snap.iter(&self.sp.keys) {
+            let (k, v) = g.into_inner().map_err(|e| e.to_string())?;
+            let k = std::str::from_utf8(&k).map_err(|e| e.to_string())?;
+            let ke = dec_key_entry(&v)?;
+            next_id = next_id.max(ke.id + 1);
+            keys.push((Key::from(k), ke));
+        }
+        let x = super::Extras {
+            shard,
+            events: self.events.clone(),
+            subs: self.subs.clone(),
+        };
+        super::Snapshot::from_parts(self.rev, next_id, keys, x)
+    }
+
     fn key_of(&self, id: KeyId) -> Option<Key> {
         let v = logged(self.snap.get(&self.sp.ids, id.to_be_bytes()), "ids")??;
         logged(std::str::from_utf8(&v), "ids").map(Key::from)
@@ -634,6 +659,41 @@ impl FjallStore {
         b.commit()?;
         self.stats = stats;
         Ok(())
+    }
+
+    /// Writes a whole snapshot into this shard, which must be empty (restore).
+    ///
+    /// # Errors
+    /// The shard is not empty, or the commit or sync failed.
+    pub(crate) fn ingest(&mut self, snap: &super::Snapshot) -> Result<(), OpenError> {
+        if self.work.rev != 0 || self.stats.keys != 0 {
+            return Err(OpenError::Corrupt(format!(
+                "shard {} is not empty",
+                self.shard
+            )));
+        }
+        self.work.keys = FjallKeys::new(self.sp.clone(), self.db.snapshot());
+        self.work.idx = FjallIdx::default();
+        let before = self.work.clone();
+        let (rev, next_id, keys) = snap.parts();
+        for (k, ke) in keys {
+            for e in ke.iter() {
+                self.work.idx.add(ke.id, e);
+            }
+            self.work.keys.insert(k.clone(), ke.clone());
+        }
+        let x = snap.extras();
+        self.work.events = x.events;
+        self.work.subs = x.subs;
+        self.work.rev = rev;
+        self.work.next_id = next_id;
+        self.commit(&before).map_err(open_err("restore"))?;
+        self.snapshot_now()
+            .map(|_| ())
+            .map_err(|err| OpenError::Io {
+                what: "syncing the restored shard".into(),
+                err,
+            })
     }
 
     /// Makes everything written so far durable (fjall has no snapshots to write).

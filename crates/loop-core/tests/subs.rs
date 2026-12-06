@@ -101,7 +101,16 @@ async fn watch_resume_and_reset() {
 
     let mut w = db.watch(Filter::Prefix("".into()), 16, Overflow::Disconnect, &seen);
     fire(&db, &["d"]).await; // live, after the replay
-    let got: Vec<_> = std::iter::from_fn(|| w.try_recv()).collect();
+    // Routing to watchers runs after publish: wait for the live event.
+    let mut got = Vec::new();
+    let end = Instant::now() + Duration::from_secs(5);
+    while got.len() < 3 && Instant::now() < end {
+        match w.try_recv() {
+            Some(d) => got.push(d),
+            None => tokio::time::sleep(Duration::from_millis(1)).await,
+        }
+    }
+    got.extend(std::iter::from_fn(|| w.try_recv()));
     let names: Vec<String> = got
         .iter()
         .map(|d| match d {

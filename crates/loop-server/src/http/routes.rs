@@ -68,6 +68,7 @@ pub fn request_routes() -> OpenApiRouter<St> {
         .routes(routes!(admin_flush))
         .routes(routes!(admin_snapshot))
         .route("/v1/admin/compact", post(admin_snapshot))
+        .routes(routes!(admin_backup))
         .routes(routes!(admin_stats))
         .routes(routes!(admin_info))
         .routes(routes!(admin_config))
@@ -1362,6 +1363,25 @@ async fn admin_snapshot(
 ) -> Result<Response> {
     p.need_all(Need::Admin)?;
     Ok(Json(json!({"revs": st.db.snapshot().await?})).into_response())
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+struct BackupBody {
+    /// Absolute path on the server; must not exist, its parent must.
+    dir: String,
+}
+
+#[utoipa::path(post, path = "/v1/admin/backup", tag = "admin", summary = "Back up a consistent cut of every shard into a new directory on the server.", request_body = BackupBody, responses((status = 200, description = "BACKUP.json", body = serde_json::Value)))]
+async fn admin_backup(
+    State(st): State<St>,
+    Extension(p): Extension<Principal>,
+    Body(b): Body,
+) -> Result<Response> {
+    p.need_all(Need::Admin)?;
+    let body: BackupBody = parse(&b)?;
+    let info = st.db.backup(body.dir.into()).await?;
+    Ok(Json(info).into_response())
 }
 
 fn stats_json(st: &St) -> J {

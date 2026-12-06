@@ -59,6 +59,8 @@ Only the sha256 is stored. The token is printed once; keep it safe. Scopes are `
 |---|---|---|
 | `admin verify` | stopped | Checks snapshot and WAL checksums |
 | `admin reshard --shards N` | stopped | Changes the shard count |
+| `admin restore DIR [--data-dir X] [--engine E]` | stopped | Restores a backup into a new data directory, with either engine |
+| `admin backup DIR` | running | Backs up a consistent cut of every shard into a new directory (written by the server) |
 | `admin flush` | running | Waits until every write so far is durable |
 | `admin snapshot` | running | Snapshots every shard now, then removes WAL segments that are no longer needed |
 | `admin stats` | running | Key, entry and pending counts |

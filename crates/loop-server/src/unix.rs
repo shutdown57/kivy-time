@@ -483,6 +483,10 @@ async fn handle(ctx: &Ctx, id: u32, req: Request, tx: &Tx, credit: Option<Arc<Se
             .await
             .map_or_else(|e| err(&e), |()| Response::Bool(true)),
         Request::Snapshot => db.snapshot().await.map_or_else(|e| err(&e), Response::Revs),
+        Request::Backup { dir } => db
+            .backup(dir.into())
+            .await
+            .map_or_else(|e| err(&e), |i| Response::Revs(i.revs)),
         Request::Hello(_) | Request::Credit { .. } | Request::Cancel => {
             unreachable!("handled by the connection")
         }

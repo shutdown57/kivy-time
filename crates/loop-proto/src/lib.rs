@@ -267,6 +267,11 @@ pub enum Request {
     Flush,
     /// Snapshot every shard now (answered with `Revs`).
     Snapshot,
+    /// Back up a consistent cut into `dir`, an absolute path on the
+    /// server that must not exist (answered with `Revs`: the cut).
+    Backup {
+        dir: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -333,6 +338,7 @@ mod kind {
     pub const DLQ_APPLY: u8 = 22;
     pub const FLUSH: u8 = 23;
     pub const SNAPSHOT: u8 = 24;
+    pub const BACKUP: u8 = 25;
 
     pub const WELCOME: u8 = 128;
     pub const RESULTS: u8 = 129;
@@ -693,6 +699,7 @@ impl Request {
             ),
             Request::Flush => (kind::FLUSH, Box::new(|_| {})),
             Request::Snapshot => (kind::SNAPSHOT, Box::new(|_| {})),
+            Request::Backup { dir } => (kind::BACKUP, Box::new(move |b| put_str(b, dir))),
         };
         frame(k, req_id, body)
     }
@@ -923,6 +930,9 @@ fn decode_request(k: u8, d: &mut Dec<'_>) -> Result<Request, DecodeError> {
         },
         kind::FLUSH => Request::Flush,
         kind::SNAPSHOT => Request::Snapshot,
+        kind::BACKUP => Request::Backup {
+            dir: get_string(d)?,
+        },
         _ => return d.err("unknown request kind"),
     })
 }

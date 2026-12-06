@@ -91,6 +91,13 @@ impl Backend {
         }
     }
 
+    fn view(&self) -> ShardView {
+        match self {
+            Self::Mem(s) => ShardView::Mem(s.reader().load_full()),
+            Self::Fjall(s) => s.view(),
+        }
+    }
+
     fn snapshot_now(&mut self) -> std::io::Result<u64> {
         match self {
             Self::Mem(s) => s.snapshot_now(),
@@ -110,7 +117,17 @@ struct Shard {
     thread: Option<JoinHandle<()>>,
 }
 
-type SnapLane = Mutex<Vec<oneshot::Sender<Result<u64, Error>>>>;
+/// Work for the writer between batches.
+#[derive(Debug)]
+enum Ctl {
+    /// Write a snapshot; reply with its rev.
+    Snapshot(oneshot::Sender<Result<u64, Error>>),
+    /// Reply with the current view, then wait at the barrier: no shard
+    /// applies anything until every shard has taken its view.
+    Cut(Arc<std::sync::Barrier>, oneshot::Sender<ShardView>),
+}
+
+type SnapLane = Mutex<Vec<Ctl>>;
 
 /// An open database: all shards of one data directory.
 #[derive(Debug)]
@@ -245,31 +262,83 @@ impl Db {
     /// # Errors
     /// `Unavailable` when a snapshot failed.
     pub async fn snapshot(&self) -> Result<Vec<u64>, Error> {
+        let waits = self.control(|| {
+            let (tx, rx) = oneshot::channel();
+            (Ctl::Snapshot(tx), rx)
+        })?;
+        let mut revs = Vec::new();
+        for w in waits {
+            revs.push(w.await.map_err(|_| closed())??);
+        }
+        Ok(revs)
+    }
+
+    /// A consistent cut: every shard's view at one moment. If a write was
+    /// acknowledged before another began, a cut with the second has the first.
+    ///
+    /// # Errors
+    /// `Unavailable` when a shard is closed.
+    pub async fn cut(&self) -> Result<Vec<ShardView>, Error> {
+        let barrier = Arc::new(std::sync::Barrier::new(self.shards.len()));
+        let waits = self.control(|| {
+            let (tx, rx) = oneshot::channel();
+            (Ctl::Cut(barrier.clone(), tx), rx)
+        })?;
+        let mut views = Vec::new();
+        for w in waits {
+            views.push(w.await.map_err(|_| closed())?);
+        }
+        Ok(views)
+    }
+
+    /// Writes a backup of a consistent cut into `dir` (absolute, must not
+    /// exist). See `backup`.
+    ///
+    /// # Errors
+    /// `InvalidArgument` for a bad directory, `Unavailable` for I/O errors.
+    pub async fn backup(
+        &self,
+        dir: std::path::PathBuf,
+    ) -> Result<crate::backup::BackupInfo, Error> {
+        let views = self.cut().await?;
+        let engine = self._dir.manifest.engine.clone();
+        let (tx, rx) = oneshot::channel();
+        std::thread::spawn(move || tx.send(crate::backup::write(&dir, &views, &engine)));
+        rx.await
+            .map_err(|_| Error::Unavailable("backup thread panicked".into()))?
+            .map_err(|e| match e {
+                crate::store::OpenError::Manifest(m) => Error::InvalidArgument(m),
+                e => Error::Unavailable(format!("backup failed: {e}")),
+            })
+    }
+
+    /// Queues one `Ctl` per shard and wakes the writers (each takes its
+    /// lane after the current batch). Never awaits, so a dropped caller
+    /// can't leave some shards queued and others not woken (which would
+    /// hold a `Cut` barrier until those shards get a request).
+    fn control<T>(
+        &self,
+        mut make: impl FnMut() -> (Ctl, oneshot::Receiver<T>),
+    ) -> Result<Vec<oneshot::Receiver<T>>, Error> {
         let mut waits = Vec::new();
         for s in &self.shards {
-            let (tx, rx) = oneshot::channel();
-            s.snaps.lock().expect("snap lane").push(tx);
-            // Wakes the writer; it takes the lane after this batch.
+            let (ctl, rx) = make();
+            s.snaps.lock().expect("snap lane").push(ctl);
+            waits.push(rx);
+        }
+        for s in &self.shards {
             let nudge = Request {
                 ops: vec![],
                 durability: DurabilityMode::Async,
                 reply: oneshot::channel().0,
             };
-            s.tx.as_ref()
-                .expect("open")
-                .send(nudge)
-                .await
-                .map_err(|_| Error::Unavailable("shard closed".into()))?;
-            waits.push(rx);
+            match s.tx.as_ref().expect("open").try_send(nudge) {
+                // Full: the writer has a batch to run, then takes its lane.
+                Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => {}
+                Err(mpsc::error::TrySendError::Closed(_)) => return Err(closed()),
+            }
         }
-        let mut revs = Vec::new();
-        for w in waits {
-            revs.push(
-                w.await
-                    .map_err(|_| Error::Unavailable("shard closed".into()))??,
-            );
-        }
-        Ok(revs)
+        Ok(waits)
     }
 
     #[must_use]
@@ -557,16 +626,28 @@ fn writer(
                 let _ = r.reply.send(res);
             }
         }
-        let waiting = std::mem::take(&mut *snaps.lock().expect("snap lane"));
-        if !waiting.is_empty() {
-            let r = store
-                .snapshot_now()
-                .map_err(|e| Error::Unavailable(format!("snapshot failed: {e}")));
-            for w in waiting {
-                let _ = w.send(r.clone());
+        let mut snap = None;
+        for ctl in std::mem::take(&mut *snaps.lock().expect("snap lane")) {
+            match ctl {
+                Ctl::Snapshot(w) => {
+                    let r = snap.get_or_insert_with(|| {
+                        store
+                            .snapshot_now()
+                            .map_err(|e| Error::Unavailable(format!("snapshot failed: {e}")))
+                    });
+                    let _ = w.send(r.clone());
+                }
+                Ctl::Cut(barrier, w) => {
+                    let _ = w.send(store.view());
+                    barrier.wait();
+                }
             }
         }
     }
+}
+
+fn closed() -> Error {
+    Error::Unavailable("shard closed".into())
 }
 
 /// Snapshots of all shards, with reads merged across them.

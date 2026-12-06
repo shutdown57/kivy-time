@@ -45,7 +45,7 @@ fn io_err(what: &str) -> impl FnOnce(io::Error) -> OpenError + '_ {
 
 /// Order-independent checksum of all keys and entries (key ids excluded:
 /// they are per shard).
-fn digest<'a>(keys: impl Iterator<Item = (&'a Key, &'a KeyEntry)>) -> (u64, u64) {
+pub(crate) fn digest<'a>(keys: impl Iterator<Item = (&'a Key, &'a KeyEntry)>) -> (u64, u64) {
     let (mut sum, mut n) = (0u64, 0u64);
     let mut b = Vec::new();
     for (k, ke) in keys {

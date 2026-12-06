@@ -523,6 +523,18 @@ fn auth_scopes_and_rate_limits() {
             .len(),
         2
     );
+    let bk = tempfile::tempdir().unwrap();
+    let body = json!({"dir": bk.path().join("b")}).to_string();
+    s.req("POST", "/v1/admin/backup", &j, Some(&body))
+        .problem(403, "FORBIDDEN");
+    let b = s.req("POST", "/v1/admin/backup", &a, Some(&body)).json();
+    assert_eq!(
+        (b["shards"].as_u64(), b["keys"].as_u64()),
+        (Some(2), Some(2)),
+        "{b}"
+    );
+    s.req("POST", "/v1/admin/backup", &a, Some(&body))
+        .problem(400, "INVALID_ARGUMENT");
     assert_eq!(s.req("GET", "/v1/admin/info", &a, None).json()["shards"], 2);
     assert_eq!(s.req("GET", "/v1/admin/stats", &a, None).json()["keys"], 2);
     let cfg = s.req("GET", "/v1/admin/config", &a, None);

@@ -363,3 +363,42 @@ fn refused_peer_exits_5() {
     let (c, _, err) = s.run(&["health"]);
     assert_eq!(c, 5, "{err}");
 }
+
+#[test]
+fn backup_then_restore() {
+    let t = tempfile::tempdir().unwrap();
+    let (bdir, restored) = (t.path().join("backup"), t.path().join("restored"));
+    {
+        let s = Server::start(&[]);
+        for k in ["a", "b", "c"] {
+            s.ok(&["set", k, "+1h", "--value", k]);
+        }
+        let j = s.json(&["admin", "backup", bdir.to_str().unwrap()]);
+        assert_eq!(j["revs"].as_array().unwrap().len(), 2, "{j}");
+        let (code, _, err) = s.run(&["admin", "backup", bdir.to_str().unwrap()]);
+        assert_ne!(code, 0, "an existing directory is refused");
+        assert!(
+            err.contains("File exists") || err.contains("exists"),
+            "{err}"
+        );
+        s.ok(&["set", "after", "+1h", "--value", "x"]);
+    }
+    let home = t.path();
+    let (code, out, err) = run_with(
+        home,
+        &home.join("none.sock"),
+        &[
+            "admin",
+            "restore",
+            bdir.to_str().unwrap(),
+            "--data-dir",
+            restored.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("restored 3 keys"), "{out}");
+    let s = Server::start(&[&format!("server.data_dir=\"{}\"", restored.display())]);
+    assert_eq!(s.json(&["get", "b"])["latest"]["value"], "b");
+    let (code, _, _) = s.run(&["get", "after"]);
+    assert_ne!(code, 0, "written after the backup");
+}

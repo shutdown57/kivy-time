@@ -118,6 +118,20 @@ enum AdminCmd {
         #[command(flatten)]
         src: SourceArgs,
     },
+    /// Restore a backup into a new data directory (offline). Checks every
+    /// file and the content checksum before moving it into place.
+    Restore {
+        /// The backup directory (from `loop admin backup`).
+        backup: PathBuf,
+        /// New data directory; must not exist. Default: storage.data_dir from the config.
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        /// Engine to restore into (memory or fjall). Default: the backup's.
+        #[arg(long)]
+        engine: Option<String>,
+        #[command(flatten)]
+        src: SourceArgs,
+    },
     /// Change the number of shards (offline; checks a checksum before swapping).
     Reshard {
         /// New shard count.
@@ -309,6 +323,35 @@ fn run(cli: Cli, env: &Env) -> anyhow::Result<()> {
                 anyhow::bail!("{}: corruption found", dir.display());
             }
             println!("{}: ok", dir.display());
+            Ok(())
+        }
+        Cmd::Admin {
+            cmd:
+                AdminCmd::Restore {
+                    backup,
+                    data_dir,
+                    engine,
+                    src,
+                },
+        } => {
+            let cfg = load(&src, env)?;
+            let dir = data_dir.unwrap_or_else(|| cfg.data_dir().to_owned());
+            let store = loop_server::db::db_config(&cfg, loop_core::RecoveryMode::default()).store;
+            let engine = engine
+                .map(|e| {
+                    loop_core::Engine::from_name(&e)
+                        .ok_or_else(|| anyhow::anyhow!("unknown engine {e:?} (memory, fjall)"))
+                })
+                .transpose()?;
+            let i = loop_core::backup::restore(&backup, &dir, engine, &store)?;
+            println!(
+                "{}: restored {} keys over {} shards (revs {:?}, checksum {:016x})",
+                dir.display(),
+                i.keys,
+                i.shards,
+                i.revs,
+                i.checksum
+            );
             Ok(())
         }
         Cmd::Admin {

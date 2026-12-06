@@ -862,6 +862,12 @@ pub enum AdminOnline {
     Flush,
     /// Write a snapshot of every shard now; old WAL segments are then removed.
     Snapshot,
+    /// Back up a consistent cut of every shard while the server runs.
+    Backup {
+        /// New directory, written by the server (relative paths are taken
+        /// from this command's working directory).
+        dir: std::path::PathBuf,
+    },
     /// Key, entry and pending counts.
     Stats,
     /// Server version, protocol limits and counts.
@@ -883,6 +889,13 @@ pub fn admin(g: Global, cmd: AdminOnline, env: &Env) -> anyhow::Result<()> {
                 let revs = c.snapshot().await?;
                 cx.one(json!({"revs": revs}), || {
                     format!("snapshot written for {} shards (revs {revs:?})", revs.len())
+                });
+            }
+            AdminOnline::Backup { dir } => {
+                let dir = std::path::absolute(&dir)?;
+                let revs = c.backup(&dir.to_string_lossy()).await?;
+                cx.one(json!({"dir": dir, "revs": revs}), || {
+                    format!("backup written to {} (revs {revs:?})", dir.display())
                 });
             }
             AdminOnline::Stats | AdminOnline::Info => {
