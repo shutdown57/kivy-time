@@ -64,7 +64,8 @@ impl Model {
                 Ok(true)
             }
             Op::RetentionSweep => Ok(false), // no max_age in this model
-            Op::Txn { .. } => unreachable!(),
+            // Covered by tests/repeat.rs; not generated here.
+            Op::Txn { .. } | Op::Repeat { .. } | Op::Fire { .. } => unreachable!(),
         }
     }
 

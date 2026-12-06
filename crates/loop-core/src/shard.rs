@@ -2,7 +2,7 @@
 //! channel; reads go straight to the shards' published snapshots.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use tokio::sync::{mpsc, oneshot};
@@ -10,7 +10,9 @@ use tokio::sync::{mpsc, oneshot};
 use crate::engine::{HistoryQuery, Page, RangeCursor, Reader, Snapshot, Stats, range_cursor};
 use crate::entry::{Entry, Key, KeyEntry, Op, OpResult};
 use crate::error::Error;
+use crate::events::{EventRouter, Filter, Overflow, Subscription};
 use crate::router::shard_for;
+use crate::scheduler::{Lane, Scheduler, SchedulerConfig, Wake};
 use crate::store::{DataDir, OpenError, RecoveryReport, Store, StoreConfig};
 use crate::time::{Nanos, TimeRange};
 use crate::wal::Durability;
@@ -44,6 +46,8 @@ pub struct DbConfig {
     pub batch_max: usize,
     /// Queue length per shard.
     pub queue: usize,
+    /// `None`: nothing fires (tools, tests).
+    pub scheduler: Option<SchedulerConfig>,
 }
 
 impl Default for DbConfig {
@@ -52,6 +56,7 @@ impl Default for DbConfig {
             store: StoreConfig::default(),
             batch_max: 4096,
             queue: 8192,
+            scheduler: None,
         }
     }
 }
@@ -61,6 +66,7 @@ struct Shard {
     tx: Option<mpsc::Sender<Request>>,
     reader: Reader,
     durability: Durability,
+    prio: Arc<Mutex<Vec<Request>>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -69,6 +75,8 @@ struct Shard {
 pub struct Db {
     shards: Vec<Shard>,
     n: u16,
+    router: Arc<EventRouter>,
+    scheduler: Option<Scheduler>,
     _dir: DataDir,
 }
 
@@ -96,33 +104,61 @@ impl Db {
                 .map(|h| h.join().expect("recovery thread panicked"))
                 .collect()
         });
+        let io = |what: &str| {
+            let what = what.to_owned();
+            move |err| OpenError::Io { what, err }
+        };
+        let wake = cfg
+            .scheduler
+            .as_ref()
+            .map(|_| Wake::new())
+            .transpose()
+            .map_err(io("creating the scheduler's eventfd"))?;
         let mut out = Vec::with_capacity(n.into());
         let mut reports = Vec::with_capacity(n.into());
         for (i, r) in opened.into_iter().enumerate() {
             let (store, report) = r?;
             let (tx, rx) = mpsc::channel(cfg.queue);
             let (reader, durability) = (store.reader(), store.durability());
-            let batch_max = cfg.batch_max;
+            let prio = Arc::new(Mutex::new(Vec::new()));
+            let (batch_max, p, w) = (cfg.batch_max, prio.clone(), wake.clone());
             let thread = std::thread::Builder::new()
                 .name(format!("loop-writer-{i}"))
-                .spawn(move || writer(store, rx, batch_max))
+                .spawn(move || writer(store, rx, &p, w.as_deref(), batch_max))
                 .expect("spawn writer thread");
             out.push(Shard {
                 tx: Some(tx),
                 reader,
                 durability,
+                prio,
                 thread: Some(thread),
             });
             reports.push(report);
         }
-        Ok((
-            Self {
-                shards: out,
-                n,
-                _dir: dir,
-            },
-            reports,
-        ))
+        let router = Arc::new(EventRouter::default());
+        let mut db = Self {
+            shards: out,
+            n,
+            router,
+            scheduler: None,
+            _dir: dir,
+        };
+        if let (Some(sc), Some(wake)) = (&cfg.scheduler, wake) {
+            let lanes = db
+                .shards
+                .iter()
+                .map(|s| Lane {
+                    reader: s.reader.clone(),
+                    prio: s.prio.clone(),
+                    tx: s.tx.clone().expect("open"),
+                })
+                .collect();
+            db.scheduler = Some(
+                Scheduler::start(lanes, db.router.clone(), wake, sc.clone())
+                    .map_err(io("starting the scheduler"))?,
+            );
+        }
+        Ok((db, reports))
     }
 
     #[must_use]
@@ -156,7 +192,8 @@ impl Db {
             Op::Set { key, .. }
             | Op::Append { key, .. }
             | Op::Del { key }
-            | Op::DelEntry { key, .. } => Ok(self.shard_for(key)),
+            | Op::DelEntry { key, .. }
+            | Op::Repeat { key, .. } => Ok(self.shard_for(key)),
             Op::Txn { conds, ops } => {
                 let mut keys = conds
                     .iter()
@@ -173,8 +210,8 @@ impl Db {
                     ))),
                 }
             }
-            Op::RetentionSweep => Err(Error::InvalidArgument(
-                "RetentionSweep is sent to one shard with submit_to".into(),
+            Op::RetentionSweep | Op::Fire { .. } => Err(Error::InvalidArgument(
+                "RetentionSweep and Fire are sent to one shard with submit_to".into(),
             )),
         }
     }
@@ -249,6 +286,25 @@ impl Db {
         block_on(self.submit(ops, durability))
     }
 
+    /// Due events for keys matching `filter`, into a queue of `queue`.
+    #[must_use]
+    pub fn subscribe(&self, filter: Filter, queue: usize, overflow: Overflow) -> Subscription {
+        self.router.subscribe(filter, queue, overflow)
+    }
+
+    #[must_use]
+    pub fn router(&self) -> &Arc<EventRouter> {
+        &self.router
+    }
+
+    /// Makes the scheduler re-check (after moving a `TestClock`).
+    #[doc(hidden)]
+    pub fn wake_scheduler(&self) {
+        if let Some(s) = &self.scheduler {
+            s.wake();
+        }
+    }
+
     /// A read view: every shard's current snapshot. Each shard is consistent
     /// in itself; shards are not a single point in time together.
     #[must_use]
@@ -262,6 +318,7 @@ impl Db {
 
 impl Drop for Db {
     fn drop(&mut self) {
+        self.scheduler = None; // holds senders; must stop first
         for s in &mut self.shards {
             s.tx = None; // writer sees the channel close, drains and exits
         }
@@ -278,14 +335,15 @@ fn op_key(op: &Op) -> Option<&Key> {
         Op::Set { key, .. }
         | Op::Append { key, .. }
         | Op::Del { key }
-        | Op::DelEntry { key, .. } => Some(key),
-        Op::Txn { .. } | Op::RetentionSweep => None,
+        | Op::DelEntry { key, .. }
+        | Op::Repeat { key, .. } => Some(key),
+        Op::Txn { .. } | Op::RetentionSweep | Op::Fire { .. } => None,
     }
 }
 
 /// Polls a future to completion on this thread (the futures here only wait
 /// on tokio channels, which need no runtime).
-fn block_on<F: Future>(f: F) -> F::Output {
+pub(crate) fn block_on<F: Future>(f: F) -> F::Output {
     struct Unpark(std::thread::Thread);
     impl std::task::Wake for Unpark {
         fn wake(self: Arc<Self>) {
@@ -306,11 +364,23 @@ fn block_on<F: Future>(f: F) -> F::Output {
 /// The writer loop: take a batch of requests, apply them as one batch, then
 /// reply. `Group`/`Sync` replies wait for the flusher (via `on_durable`), so
 /// the writer never blocks on fsync.
-fn writer(mut store: Store, mut rx: mpsc::Receiver<Request>, batch_max: usize) {
+fn writer(
+    mut store: Store,
+    mut rx: mpsc::Receiver<Request>,
+    prio: &Mutex<Vec<Request>>,
+    wake: Option<&Wake>,
+    batch_max: usize,
+) {
     let durability = store.durability();
     let (mut reqs, mut ops, mut results, mut counts) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     while rx.blocking_recv_many(&mut reqs, batch_max) > 0 {
+        // The priority lane (scheduler fires) goes first.
+        let mut first = std::mem::take(&mut *prio.lock().expect("prio lock"));
+        if !first.is_empty() {
+            first.append(&mut reqs);
+            reqs = first;
+        }
         counts.clear();
         for r in &mut reqs {
             counts.push(r.ops.len());
@@ -318,6 +388,9 @@ fn writer(mut store: Store, mut rx: mpsc::Receiver<Request>, batch_max: usize) {
         }
         results.clear();
         let rev = store.apply(&mut ops, Nanos::now(), &mut results);
+        if let Some(w) = wake {
+            w.published(store.reader().load().first_due());
+        }
         let mut it = results.drain(..);
         for (r, &n) in reqs.drain(..).zip(&counts) {
             let res: Results = it.by_ref().take(n).collect();

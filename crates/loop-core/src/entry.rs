@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use imbl::OrdMap;
 
+use crate::schedule::{CatchUp, Limits, ScheduleSpec};
 use crate::time::Nanos;
 use crate::value::Value;
 
@@ -68,6 +69,25 @@ pub struct KeyEntry {
     pub version: u64,
     pub created: Nanos,
     pub updated: Nanos,
+    /// Set by `Op::Repeat`: what to do after the pending entry fires.
+    pub sched: Option<Arc<Repeat>>,
+}
+
+/// A key's repeating schedule.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Repeat {
+    pub spec: ScheduleSpec,
+    pub limits: Limits,
+    /// Used when the server starts after missing occurrences.
+    pub catch_up: CatchUp,
+    /// The first due time (phase of `every`/`calendar`, sub-second offset of cron).
+    pub anchor: Nanos,
+    /// Occurrences fired so far (for `limits.count`).
+    pub fired: u64,
+    /// History keys get a new entry with this value at each occurrence.
+    pub template: Value,
+    /// The pending entry this schedule owns: only its firing advances it.
+    pub next: (Nanos, u32),
 }
 
 impl KeyEntry {
@@ -163,6 +183,41 @@ pub enum Op {
     },
     /// Drops history entries older than each key's `max_age`.
     RetentionSweep,
+    /// Writes an entry at the schedule's first due time and makes the key
+    /// repeat: single keys move the entry forward after each fire, history
+    /// keys add a new entry. A later `Set` removes the schedule; `Append`
+    /// keeps it. `start`: the first due time (default: now, so `every 10s`
+    /// first fires in 10 s).
+    Repeat {
+        key: Key,
+        value: Value,
+        mode: Option<Mode>,
+        spec: ScheduleSpec,
+        limits: Limits,
+        catch_up: CatchUp,
+        start: Option<Nanos>,
+    },
+    /// From the scheduler: these pending entries are due. `at`: the fire
+    /// decision time (used as "now"). `catch_up` is set for missed entries
+    /// at startup (the policy for non-repeating entries; repeating ones use
+    /// their own).
+    Fire {
+        items: Vec<(Key, Nanos, u32)>,
+        catch_up: Option<CatchUp>,
+        at: Nanos,
+    },
+}
+
+/// One fired occurrence (becomes a `Due` event).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fired {
+    pub key: Key,
+    /// The occurrence's due time.
+    pub time: Nanos,
+    pub seq: u32,
+    pub value: Value,
+    /// Occurrences skipped or coalesced into this one.
+    pub missed: u64,
 }
 
 impl Op {
@@ -179,7 +234,7 @@ impl Op {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum OpResult {
     Put {
         rev: u64,
@@ -194,6 +249,10 @@ pub enum OpResult {
     Txn {
         rev: u64,
         results: Vec<OpResult>,
+    },
+    Fired {
+        rev: u64,
+        fired: Vec<Fired>,
     },
     Swept {
         rev: u64,

@@ -10,12 +10,14 @@
 //!   instant after the jump, repeated times use the first occurrence
 
 pub mod cron;
+mod spec;
 
 use jiff::civil::{DateTime, Time};
 use jiff::tz::{AmbiguousOffset, Offset, TimeZone};
 use jiff::{SignedDuration, Span, Timestamp};
 
 pub use cron::{Cron, CronError, DayRule};
+pub use spec::ScheduleSpec;
 
 use crate::time::Nanos;
 

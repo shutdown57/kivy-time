@@ -606,6 +606,19 @@ Rules around the write path:
 - crash during in-flight events → redelivered; each acked exactly once
 - replay-window `reset` test, slow-subscriber overflow test
 
+**Built in P7a (rev 3): scheduler, firing, plain watch.** P7 is split: P7a (this) and **P7b** (retained event log, `events_since`, resume / `reset`, durable subscriptions with ack / nack / claim / groups / DLQ, WAL retention by sub cursors, the `stateright` model, crash-redelivery test, `subs` commands).
+- Files: `scheduler.rs` (Linux and fallback in one file), `events.rs` (event, router, subscription), `schedule/spec.rs` (`ScheduleSpec`: `every 10s`, `calendar 1 month`, `weekdays mon-fri 09:00`, cron; plus a zone).
+- Moved from P6: `Op::Repeat` stores a `Repeat` on the key (spec, limits, catch-up, anchor, fired count, template value, and **the one pending entry it owns**). Only that entry advances the schedule; other pending entries fire as one-offs. A plain `set` removes the schedule (the owned history entry goes silent); deleting the owned entry stops it. Kept in the WAL and snapshots.
+- `Op::Fire { items, catch_up, at }`: `at` is the scheduler's decision time and is used as "now" (deterministic replay, test clock). Stale items (entry changed since the peek) are skipped. While running, a late repeating key fires once and reports the passed occurrences in `missed`.
+- Event id is `(shard, rev, idx)`: one `Fire` op fires many entries under one rev.
+- Priority lane: a mutex-protected `Vec<Request>` that the writer drains before each batch, plus an empty `try_send` nudge, so the scheduler never blocks on a full queue. The scheduler waits for every shard's reply before the next pass (no in-flight tracking; `ponytail:` note).
+- Wake protocol: `armed = MAX` before peeking, the deadline after; writers publish, then compare their head with `armed`; SeqCst fences on both sides. **Instead of loom/shuttle**: a stress test (4 writers adding entries 1–20 ms ahead while the scheduler is armed 10 s out) that fails when the writer's signal is removed (checked). loom/shuttle models → P16 with the fuzz targets.
+- Router: exact map + prefix map with the distinct prefix lengths (not a trie; same lookups per key). Glob / time-range filters → P9 with the HTTP filter syntax. One mutex over the table (`ponytail:` note).
+- `DbConfig.scheduler: None` by default (tools and tests); the server sets it from `[scheduler]`. `realtime_priority` (`SCHED_FIFO`) is not applied yet: rustix has no `sched_setscheduler`; it logs a warning. Monotonic lateness alongside realtime, `request_id` in events, and metrics → P9 (`/metrics`) / P8 (requests).
+- **Moved to P8**: `defer key dur|time` (a command; needs the protocol).
+- Measured (release, stock kernel): lateness p50 91 ns, **p99 31 µs**, max 442 µs over 10k events; a burst of 100k same-nanosecond entries fires in one pass and is delivered in 31 ms.
+- Tests: `tests/repeat.rs` (single / history, coalescing, count, cancel, one-off entries, startup policies, stale items, restart), `tests/scheduler.rs` (on time + repeat, clock jumps with a test clock, startup catch-up after a restart, 100k burst, lateness smoke + ignored 10k report, lost-wakeup stress), router unit test (routing, both overflow modes, unsubscribe on drop).
+
 ### P8: Binary protocol, Unix socket server, CLI (`loop-proto`, `unix.rs`, `loop-cli`)
 **Protocol** (full spec in docs/protocol.md; modelled on the Postgres startup / CancelRequest flow):
 - all integers little-endian; `len` counts everything after itself

@@ -6,7 +6,8 @@ use std::sync::Arc;
 use imbl::OrdMap;
 use serde_json::value::RawValue;
 
-use crate::entry::{Check, Cond, Entries, Entry, EntryState, Key, KeyEntry, Mode, Op};
+use crate::entry::{Check, Cond, Entries, Entry, EntryState, Key, KeyEntry, Mode, Op, Repeat};
+use crate::schedule::{CatchUp, Limits, ScheduleSpec};
 use crate::time::Nanos;
 use crate::value::Value;
 
@@ -24,6 +25,8 @@ pub(crate) mod tag {
     pub const DEL_ENTRY: u8 = 4;
     pub const TXN: u8 = 5;
     pub const SWEEP: u8 = 6;
+    pub const REPEAT: u8 = 7;
+    pub const FIRE: u8 = 8;
 }
 
 // ---------- encoding ----------
@@ -117,6 +120,8 @@ pub(crate) fn op_tag(op: &Op) -> u8 {
         Op::DelEntry { .. } => tag::DEL_ENTRY,
         Op::Txn { .. } => tag::TXN,
         Op::RetentionSweep => tag::SWEEP,
+        Op::Repeat { .. } => tag::REPEAT,
+        Op::Fire { .. } => tag::FIRE,
     }
 }
 
@@ -178,7 +183,58 @@ pub(crate) fn put_op_body(b: &mut Vec<u8>, op: &Op) {
             }
         }
         Op::RetentionSweep => {}
+        Op::Repeat {
+            key,
+            value,
+            mode,
+            spec,
+            limits,
+            catch_up,
+            start,
+        } => {
+            put_bytes(b, key.as_bytes());
+            put_value(b, value);
+            match mode {
+                None => put_u8(b, 0),
+                Some(m) => put_mode(b, *m),
+            }
+            put_spec(b, spec, *limits, *catch_up);
+            put_opt_i64(b, start.map(|n| n.0));
+        }
+        Op::Fire {
+            items,
+            catch_up,
+            at,
+        } => {
+            put_i64(b, at.0);
+            put_u8(b, catch_up.map_or(0, catch_up_tag));
+            put_u32(
+                b,
+                u32::try_from(items.len()).expect("fire batch under 4G items"),
+            );
+            for (k, t, seq) in items {
+                put_bytes(b, k.as_bytes());
+                put_i64(b, t.0);
+                put_u32(b, *seq);
+            }
+        }
     }
+}
+
+fn catch_up_tag(c: CatchUp) -> u8 {
+    match c {
+        CatchUp::One => 1,
+        CatchUp::All => 2,
+        CatchUp::Skip => 3,
+    }
+}
+
+fn put_spec(b: &mut Vec<u8>, spec: &ScheduleSpec, limits: Limits, catch_up: CatchUp) {
+    put_bytes(b, spec.text().as_bytes());
+    put_bytes(b, spec.tz().as_bytes());
+    put_opt_i64(b, limits.until.map(|n| n.0));
+    put_opt_u64(b, limits.count);
+    put_u8(b, catch_up_tag(catch_up));
 }
 
 pub(crate) fn put_key_entry(b: &mut Vec<u8>, key: &str, ke: &KeyEntry) {
@@ -207,6 +263,18 @@ pub(crate) fn put_key_entry(b: &mut Vec<u8>, key: &str, ke: &KeyEntry) {
             },
         );
         put_value(b, &e.value);
+    }
+    match &ke.sched {
+        None => put_u8(b, 0),
+        Some(r) => {
+            put_u8(b, 1);
+            put_spec(b, &r.spec, r.limits, r.catch_up);
+            put_i64(b, r.anchor.0);
+            put_u64(b, r.fired);
+            put_value(b, &r.template);
+            put_i64(b, r.next.0.0);
+            put_u32(b, r.next.1);
+        }
     }
 }
 
@@ -377,7 +445,7 @@ impl<'a> Dec<'a> {
                 let mut ops = Vec::with_capacity(n.min(1024));
                 for _ in 0..n {
                     let t = self.u8()?;
-                    if t == tag::TXN || t == tag::SWEEP {
+                    if matches!(t, tag::TXN | tag::SWEEP | tag::FIRE) {
                         return self.err("nested txn/sweep");
                     }
                     ops.push(self.op_body(t)?);
@@ -385,8 +453,65 @@ impl<'a> Dec<'a> {
                 Op::Txn { conds, ops }
             }
             tag::SWEEP => Op::RetentionSweep,
+            tag::REPEAT => {
+                let key = self.key()?;
+                let value = self.value()?;
+                let mode = match self.u8()? {
+                    0 => None,
+                    m => Some(self.mode_tag(m)?),
+                };
+                let (spec, limits, catch_up) = self.spec()?;
+                let start = self.opt_i64()?.map(Nanos);
+                Op::Repeat {
+                    key,
+                    value,
+                    mode,
+                    spec,
+                    limits,
+                    catch_up,
+                    start,
+                }
+            }
+            tag::FIRE => {
+                let at = Nanos(self.i64()?);
+                let catch_up = match self.u8()? {
+                    0 => None,
+                    t => Some(self.catch_up(t)?),
+                };
+                let n = self.u32()? as usize;
+                let mut items = Vec::with_capacity(n.min(1 << 16));
+                for _ in 0..n {
+                    items.push((self.key()?, Nanos(self.i64()?), self.u32()?));
+                }
+                Op::Fire {
+                    items,
+                    catch_up,
+                    at,
+                }
+            }
             _ => return self.err("bad op tag"),
         })
+    }
+
+    fn catch_up(&self, t: u8) -> Result<CatchUp, DecodeError> {
+        match t {
+            1 => Ok(CatchUp::One),
+            2 => Ok(CatchUp::All),
+            3 => Ok(CatchUp::Skip),
+            _ => self.err("bad catch-up tag"),
+        }
+    }
+
+    fn spec(&mut self) -> Result<(ScheduleSpec, Limits, CatchUp), DecodeError> {
+        let text = self.str()?;
+        let tz = self.str()?;
+        let spec = ScheduleSpec::parse(text, tz).or_else(|_| self.err("bad schedule"))?;
+        let limits = Limits {
+            until: self.opt_i64()?.map(Nanos),
+            count: self.opt_u64()?,
+        };
+        let t = self.u8()?;
+        Ok((spec, limits, self.catch_up(t)?))
     }
 
     pub(crate) fn key_entry(&mut self) -> Result<(Key, KeyEntry), DecodeError> {
@@ -427,6 +552,25 @@ impl<'a> Dec<'a> {
                     .collect::<OrdMap<_, _>>(),
             ),
         };
+        let sched = match self.u8()? {
+            0 => None,
+            1 => {
+                let (spec, limits, catch_up) = self.spec()?;
+                let (anchor, fired) = (Nanos(self.i64()?), self.u64()?);
+                let template = self.value()?;
+                let next = (Nanos(self.i64()?), self.u32()?);
+                Some(Arc::new(Repeat {
+                    spec,
+                    limits,
+                    catch_up,
+                    anchor,
+                    fired,
+                    template,
+                    next,
+                }))
+            }
+            _ => return self.err("bad schedule flag"),
+        };
         Ok((
             key,
             KeyEntry {
@@ -439,6 +583,7 @@ impl<'a> Dec<'a> {
                 version,
                 created,
                 updated,
+                sched,
             },
         ))
     }
@@ -503,6 +648,28 @@ mod tests {
                 }],
             },
             Op::RetentionSweep,
+            Op::Repeat {
+                key: Arc::from("r"),
+                value: Value::Int(1),
+                mode: Some(Mode::HISTORY),
+                spec: ScheduleSpec::parse("*/5 * * * *", "Europe/Berlin").unwrap(),
+                limits: Limits {
+                    until: Some(Nanos(9)),
+                    count: Some(3),
+                },
+                catch_up: CatchUp::All,
+                start: Some(Nanos(-1)),
+            },
+            Op::Fire {
+                items: vec![(Arc::from("a"), Nanos(5), 2)],
+                catch_up: Some(CatchUp::Skip),
+                at: Nanos(6),
+            },
+            Op::Fire {
+                items: vec![],
+                catch_up: None,
+                at: Nanos(-6),
+            },
         ];
         for op in &ops {
             assert_eq!(&roundtrip(op), op);

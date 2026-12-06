@@ -113,3 +113,16 @@ efficiency cores take over.
 
 The 2–5M/s target is reached on tmpfs at 16 shards with deep queues; on this
 SSD the steady state is 1.6M/s.
+
+## P7: scheduler lateness
+
+Fire-decision lateness (`late_by_ns`), release build, stock kernel, no CPU
+isolation (`cargo test --release -p loop-core --test scheduler -- --ignored --nocapture`):
+
+| | p50 | p99 | max |
+|---|---|---|---|
+| 1k events over 1 s | 86 ns | 47 µs | 443 µs |
+| 10k events over 5 s | 91 ns | 31 µs | 442 µs |
+
+100,000 entries due at the same nanosecond: one fire pass, 24 µs late; all
+100k events delivered 31 ms after the due time (4 shards).

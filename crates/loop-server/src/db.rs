@@ -2,11 +2,15 @@
 
 use std::time::Duration;
 
-use loop_core::{Db, DbConfig, FlushLimits, OpenError, RecoveryMode, RecoveryReport, StoreConfig};
+use loop_core::schedule::CatchUp;
+use loop_core::{
+    Db, DbConfig, FlushLimits, OpenError, RecoveryMode, RecoveryReport, SchedulerConfig,
+    StoreConfig,
+};
 
-use crate::config::{Config, DurabilityMode};
+use crate::config::{self, Config, DurabilityMode};
 
-/// Core settings from `[storage]`, `[durability]` and `[limits]`.
+/// Core settings from `[storage]`, `[durability]`, `[limits]` and `[scheduler]`.
 /// `durability.flush_interval_ms` needs no setting: the flusher syncs as soon
 /// as there is unsynced data, which is always within the interval.
 #[must_use]
@@ -29,7 +33,23 @@ pub fn db_config(cfg: &Config, recovery: RecoveryMode) -> DbConfig {
             },
             recovery,
         },
+        scheduler: Some(scheduler_config(&cfg.scheduler)),
         ..DbConfig::default()
+    }
+}
+
+/// `realtime_priority` is not applied yet (needs `sched_setscheduler`); `open` warns.
+fn scheduler_config(c: &config::Scheduler) -> SchedulerConfig {
+    SchedulerConfig {
+        spin_window: Duration::from_micros(c.spin_window_us.into()),
+        cpu: c.cpu,
+        late_warn: Duration::from_micros(c.late_warn_threshold_us),
+        catch_up: match c.catch_up_default {
+            config::CatchUp::One => CatchUp::One,
+            config::CatchUp::All => CatchUp::All,
+            config::CatchUp::Skip => CatchUp::Skip,
+        },
+        test_clock: None,
     }
 }
 
@@ -49,6 +69,12 @@ pub fn durability(cfg: &Config) -> loop_core::DurabilityMode {
 /// # Errors
 /// See `loop_core::Db::open`.
 pub fn open(cfg: &Config, recovery: RecoveryMode) -> Result<(Db, Vec<RecoveryReport>), OpenError> {
+    if let Some(p) = cfg.scheduler.realtime_priority {
+        tracing::warn!(
+            priority = p,
+            "scheduler.realtime_priority is not supported yet; using normal scheduling"
+        );
+    }
     Db::open(
         cfg.data_dir(),
         cfg.storage.shards,

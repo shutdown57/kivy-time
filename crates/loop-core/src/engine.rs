@@ -13,9 +13,11 @@ use imbl::shared_ptr::DefaultSharedPtr;
 use imbl::{GenericHashMap, OrdMap, OrdSet};
 
 use crate::entry::{
-    Check, Cond, Entries, Entry, EntryState, Key, KeyEntry, KeyId, Mode, Op, OpResult,
+    Check, Cond, Entries, Entry, EntryState, Fired, Key, KeyEntry, KeyId, Mode, Op, OpResult,
+    Repeat,
 };
 use crate::error::Error;
+use crate::schedule::{CATCH_UP_MAX, CatchUp};
 use crate::time::{Nanos, TimeRange};
 use crate::value::Value;
 
@@ -306,6 +308,21 @@ impl Snapshot {
         out
     }
 
+    /// The earliest pending time.
+    #[must_use]
+    pub fn first_due(&self) -> Option<Nanos> {
+        self.idx.due.get_min().map(|c| c.0)
+    }
+
+    /// Every pending entry due at or before `t`, in `(time, key id, seq)` order.
+    pub(crate) fn due_until(&self, t: Nanos) -> Vec<(Key, Nanos, u32)> {
+        self.idx
+            .due
+            .range(..=(t, KeyId::MAX, u32::MAX))
+            .map(|&(time, id, seq)| (self.ids[&id].clone(), time, seq))
+            .collect()
+    }
+
     /// The first `n` pending entries by due time.
     #[must_use]
     pub fn next_due(&self, n: usize) -> Vec<(Key, Entry)> {
@@ -417,6 +434,13 @@ impl Snapshot {
                     "{k}: bad revisions {}/{}/{}",
                     ke.create_rev, ke.mod_rev, ke.version
                 ));
+            }
+            if let Some(r) = &ke.sched
+                && ke
+                    .entry(r.next.0, r.next.1)
+                    .is_some_and(|e| e.state != EntryState::Pending)
+            {
+                return Err(format!("{k}: schedule's entry {:?} is not pending", r.next));
             }
             for e in ke.iter() {
                 let c = (e.time, ke.id, e.seq);
@@ -606,7 +630,7 @@ impl MemoryEngine {
         }
         if ops
             .iter()
-            .any(|o| matches!(o, Op::Txn { .. } | Op::RetentionSweep))
+            .any(|o| matches!(o, Op::Txn { .. } | Op::RetentionSweep | Op::Fire { .. }))
         {
             return Err(Error::InvalidArgument(
                 "a txn may not contain a txn or a retention sweep".into(),
@@ -686,6 +710,64 @@ fn write(
         }
         Op::DelEntry { key, time, seq } => del_entry(s, &key, time, seq, now, rev),
         Op::RetentionSweep => sweep(s, now, rev),
+        Op::Repeat {
+            key,
+            value,
+            mode,
+            spec,
+            limits,
+            catch_up,
+            start,
+        } => {
+            let anchor = start.unwrap_or(now);
+            let after = if anchor > now {
+                Nanos(anchor.0 - 1)
+            } else {
+                now
+            };
+            let first = spec
+                .schedule()
+                .upcoming(anchor, after, limits, 0)
+                .next()
+                .ok_or_else(|| {
+                    Error::InvalidArgument(format!(
+                        "schedule {:?} never fires within its limits",
+                        spec.text()
+                    ))
+                })?;
+            let template = value.clone();
+            let (r, changed) = put(
+                s,
+                lim,
+                key.clone(),
+                first,
+                value,
+                true,
+                mode,
+                false,
+                now,
+                rev,
+            )?;
+            let OpResult::Put { seq, .. } = r else {
+                unreachable!()
+            };
+            let ke = Arc::make_mut(s.keys.get_mut(&*key).expect("just written"));
+            ke.sched = Some(Arc::new(Repeat {
+                spec,
+                limits,
+                catch_up,
+                anchor,
+                fired: 0,
+                template,
+                next: (first, seq),
+            }));
+            Ok((r, changed))
+        }
+        Op::Fire {
+            items,
+            catch_up,
+            at,
+        } => Ok(fire(s, items, catch_up, at, rev)),
         Op::Txn { .. } => unreachable!("handled by MemoryEngine::txn"),
     }
 }
@@ -752,6 +834,7 @@ fn put(
             version: 1,
             created: now,
             updated: now,
+            sched: None,
         };
         s.keys.insert(key, Arc::new(ke));
         return Ok((OpResult::Put { rev, time, seq: 0 }, true));
@@ -779,6 +862,9 @@ fn put(
     // One traversal: copy-on-write the path and the entry in place.
     let ke = Arc::make_mut(s.keys.get_mut(&*key).expect("checked above"));
     ke.next_seq = next_seq;
+    if !append {
+        cancel_repeat(&mut s.idx, ke); // a plain set is a one-off
+    }
     if let (Entries::Single(e), Mode::History { .. }) = (&ke.entries, target) {
         ke.entries = Entries::History(OrdMap::unit((e.time, e.seq), e.clone()));
     }
@@ -890,6 +976,9 @@ fn del_entry(
     {
         s.idx.remove(ke.id, &e);
     }
+    if ke.sched.as_ref().is_some_and(|r| r.next == (time, seq)) {
+        ke.sched = None;
+    }
     ke.mod_rev = rev;
     ke.version += 1;
     ke.updated = now;
@@ -927,4 +1016,138 @@ fn sweep(s: &mut Snapshot, now: Nanos, rev: u64) -> Result<(OpResult, bool), Err
         },
         removed > 0,
     ))
+}
+
+/// Removes a key's schedule; its pending occurrence (history keys) goes silent.
+fn cancel_repeat(idx: &mut TimeIdx, ke: &mut KeyEntry) {
+    let Some(r) = ke.sched.take() else { return };
+    if let Entries::History(m) = &mut ke.entries
+        && let Some(e) = m.get_mut(&r.next)
+        && e.state == EntryState::Pending
+    {
+        idx.due.remove(&(e.time, ke.id, e.seq));
+        e.state = EntryState::Silent;
+    }
+}
+
+/// Marks due entries fired and moves repeating keys to their next
+/// occurrence. Entries that are gone or no longer pending (deleted or
+/// replaced since the scheduler saw them) are skipped. Only the entry a
+/// schedule owns (`Repeat::next`) advances it; other pending entries of the
+/// key fire as one-offs.
+fn fire(
+    s: &mut Snapshot,
+    items: Vec<(Key, Nanos, u32)>,
+    catch_up: Option<CatchUp>,
+    now: Nanos,
+    rev: u64,
+) -> (OpResult, bool) {
+    let mut out = Vec::new();
+    let mut touched = false;
+    for (key, time, seq) in items {
+        let pending = s
+            .get(&key)
+            .and_then(|ke| ke.entry(time, seq))
+            .is_some_and(|e| e.state == EntryState::Pending);
+        if !pending {
+            continue;
+        }
+        touched = true;
+        let ke = Arc::make_mut(s.keys.get_mut(&*key).expect("checked"));
+        let id = ke.id;
+        s.idx.due.remove(&(time, id, seq));
+        let value = ke.entry(time, seq).expect("checked").value.clone();
+        let sched = ke.sched.clone().filter(|r| r.next == (time, seq));
+        // What fires now, how many were missed, and the next due time.
+        let (fires, missed, next) = match &sched {
+            None if catch_up == Some(CatchUp::Skip) => (vec![], 0, None),
+            None => (vec![time], 0, None),
+            Some(r) => {
+                let sch = r.spec.schedule();
+                let later = sch
+                    .upcoming(r.anchor, time, r.limits, r.fired.saturating_add(1))
+                    .take_while(|t| *t <= now)
+                    .take(CATCH_UP_MAX)
+                    .count() as u64;
+                match catch_up {
+                    // Startup: the key's own policy, not the batch's.
+                    Some(_) => {
+                        let f = sch.catch_up(r.anchor, time, now, r.limits, r.fired, r.catch_up);
+                        let missed = (later + 1).saturating_sub(f.fire.len() as u64);
+                        (f.fire, missed, f.next)
+                    }
+                    // Running: fire this one, coalesce any already past (`missed`).
+                    None => {
+                        let used = r.fired.saturating_add(1);
+                        (
+                            vec![time],
+                            later,
+                            sch.upcoming(r.anchor, now, r.limits, used).next(),
+                        )
+                    }
+                }
+            }
+        };
+        let state = if fires.is_empty() {
+            EntryState::Silent
+        } else {
+            EntryState::Fired
+        };
+        match &mut ke.entries {
+            Entries::Single(e) => e.state = state,
+            Entries::History(m) => m.get_mut(&(time, seq)).expect("checked").state = state,
+        }
+        if let Some(r) = sched {
+            ke.sched = None;
+            if let Some(n) = next
+                && let nseq = ke.next_seq
+                && nseq < u32::MAX
+            {
+                ke.next_seq = nseq + 1;
+                let v = match ke.entries {
+                    Entries::Single(_) => value.clone(),
+                    Entries::History(_) => r.template.clone(),
+                };
+                let e = Entry {
+                    time: n,
+                    seq: nseq,
+                    value: v,
+                    state: EntryState::Pending,
+                };
+                s.idx.add(id, &e);
+                match &mut ke.entries {
+                    Entries::Single(old) => {
+                        s.idx.remove(id, old);
+                        *old = e;
+                    }
+                    Entries::History(m) => {
+                        m.insert((n, nseq), e);
+                    }
+                }
+                // ponytail: retention may drop the owned entry (max_entries with later user entries); the schedule then just stops.
+                retention(&mut s.idx, ke, now, Some((n, nseq)));
+                let mut r = (*r).clone();
+                r.fired = r.fired.saturating_add(fires.len() as u64);
+                r.next = (n, nseq);
+                ke.sched = Some(Arc::new(r));
+            }
+        }
+        ke.mod_rev = rev;
+        ke.version += 1;
+        ke.updated = now;
+        out.extend(fires.into_iter().enumerate().map(|(i, t)| Fired {
+            key: key.clone(),
+            time: t,
+            seq,
+            value: value.clone(),
+            missed: if i == 0 { missed } else { 0 },
+        }));
+    }
+    (
+        OpResult::Fired {
+            rev: if touched { rev } else { s.rev },
+            fired: out,
+        },
+        touched,
+    )
 }
