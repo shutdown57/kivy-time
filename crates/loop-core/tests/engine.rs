@@ -472,6 +472,7 @@ fn limits() {
         key_max_bytes: 4,
         value_max_bytes: 3,
         txn_max_ops: 2,
+        ..Limits::default()
     });
     assert!(matches!(
         run(&mut e, set("12345", 1, 1)),

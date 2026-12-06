@@ -21,7 +21,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::engine::Reader;
 use crate::entry::{Op, OpResult};
-use crate::events::{Event, EventId, EventRouter};
+use crate::events::EventRouter;
 use crate::schedule::CatchUp;
 use crate::shard::{DurabilityMode, Request};
 use crate::time::Nanos;
@@ -262,27 +262,12 @@ fn fire(
         let shard = u16::try_from(i).expect("shard index fits u16");
         for r in results {
             match r {
-                Ok(OpResult::Fired { rev, fired }) => {
-                    for (idx, f) in fired.into_iter().enumerate() {
-                        let late_by_ns = now.0.saturating_sub(f.time.0);
-                        late_max = late_max.max(late_by_ns);
-                        n += 1;
-                        router.publish(&Arc::new(Event {
-                            id: EventId {
-                                shard,
-                                rev,
-                                idx: u32::try_from(idx).expect("< FIRE_CHUNK"),
-                            },
-                            key: f.key,
-                            seq: f.seq,
-                            time: f.time,
-                            value: f.value,
-                            fired_at: now,
-                            late_by_ns,
-                            missed: f.missed,
-                            delivery_count: 1,
-                        }));
+                Ok(OpResult::Fired { events, .. }) => {
+                    for e in &events {
+                        late_max = late_max.max(e.late_by_ns);
+                        router.publish(e);
                     }
+                    n += events.len() as u64;
                 }
                 Ok(_) => {}
                 Err(e) => {

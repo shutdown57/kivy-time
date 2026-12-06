@@ -70,10 +70,18 @@ Durations and sizes are plain integers, with the unit in the key name (`_ms`, `_
 | Key | Default | Meaning |
 |---|---|---|
 | `spin_window_us` | `20` | Busy-wait this long before each due time for precise firing. At most 50. |
-| `realtime_priority` | unset | `SCHED_FIFO` priority 1–99. Needs `CAP_SYS_NICE`. |
+| `realtime_priority` | unset | `SCHED_FIFO` priority 1–99. Needs `CAP_SYS_NICE`. **Not applied yet** (logs a warning). |
 | `cpu` | unset | Pin the scheduler thread to this CPU. |
 | `late_warn_threshold_us` | `1000` | Log a `warn` when an event fires later than this. |
-| `catch_up_default` | `"one"` | Overdue entries after downtime: `one` (fire once), `all` (fire every missed time), `skip`. |
+| `catch_up_default` | `"one"` | Overdue entries without their own policy after downtime: `one` or `all` fire them, `skip` doesn't. Repeating keys use their own policy. |
+
+## [events]
+
+| Key | Default | Meaning |
+|---|---|---|
+| `replay_window_secs` | `3600` | Keep fired events this long for watch resume and new subscriptions; longer while a durable subscription still needs them. See [events.md](events.md). |
+| `replay_max_events` | `1000000` | At most this many retained events per shard (same exception). |
+| `subscriber_queue` | `1024` | Queue length of each plain-watch subscriber. |
 
 ## [log]
 

@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use imbl::OrdMap;
 
+use crate::events::{EvPos, Event};
 use crate::schedule::{CatchUp, Limits, ScheduleSpec};
+use crate::subs::{DlqAction, SubConfig};
 use crate::time::Nanos;
 use crate::value::Value;
 
@@ -206,18 +208,23 @@ pub enum Op {
         catch_up: Option<CatchUp>,
         at: Nanos,
     },
-}
-
-/// One fired occurrence (becomes a `Due` event).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Fired {
-    pub key: Key,
-    /// The occurrence's due time.
-    pub time: Nanos,
-    pub seq: u32,
-    pub value: Value,
-    /// Occurrences skipped or coalesced into this one.
-    pub missed: u64,
+    /// Durable subscriptions (docs/events.md); per shard, see `subs`.
+    SubCreate {
+        name: Arc<str>,
+        cfg: SubConfig,
+    },
+    SubDelete {
+        name: Arc<str>,
+    },
+    SubAck {
+        name: Arc<str>,
+        ids: Vec<EvPos>,
+    },
+    SubDlq {
+        name: Arc<str>,
+        ids: Vec<EvPos>,
+        action: DlqAction,
+    },
 }
 
 impl Op {
@@ -250,9 +257,15 @@ pub enum OpResult {
         rev: u64,
         results: Vec<OpResult>,
     },
+    /// The events this `Fire` produced (also kept in the shard's log).
     Fired {
         rev: u64,
-        fired: Vec<Fired>,
+        events: Vec<Arc<Event>>,
+    },
+    /// Subscription ops: how many things changed.
+    Count {
+        rev: u64,
+        n: u64,
     },
     Swept {
         rev: u64,

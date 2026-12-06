@@ -1,7 +1,8 @@
 //! Snapshot files: `snap/<rev>.snap`.
 //!
 //! Layout: 32-byte file header (kind = snapshot, seq = rev), then chunks
-//! `[u32 len][u32 crc32c(salt‖payload)][payload]` of encoded key entries, then
+//! `[u32 len][u32 crc32c(salt‖payload)][payload]` of tagged records (0 key
+//! entry, 1 retained event, 2 subscription, 3 event-log trim point), then
 //! the footer `[u32 0xFFFF_FFFF][u64 rev][u64 next_id][u64 count][u64 xxh3]`.
 //! Only a file with a valid footer is usable.
 
@@ -13,7 +14,9 @@ use std::path::{Path, PathBuf};
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::codec::{self, Dec};
-use crate::engine::Snapshot;
+use std::sync::Arc;
+
+use crate::engine::{Extras, Snapshot};
 use crate::fsutil;
 use crate::wal::{FileHeader, HEADER_LEN, KIND_SNAP};
 
@@ -23,6 +26,13 @@ const FOOTER_LEN: usize = 4 + 8 * 4;
 
 pub(crate) fn snapshot_path(dir: &Path, rev: u64) -> PathBuf {
     dir.join(format!("{rev:020}.snap"))
+}
+
+enum Rec<'a> {
+    Key(&'a crate::entry::Key, &'a crate::entry::KeyEntry),
+    Event(&'a crate::events::Event),
+    Sub(&'a str, &'a crate::subs::SubState),
+    Trim(crate::events::EvPos),
 }
 
 /// Writes `s` as `<dir>/<rev>.snap`: tmp file, fsync, rename, dir fsync.
@@ -66,8 +76,32 @@ pub(crate) fn write(dir: &Path, shard: u16, s: &Snapshot) -> io::Result<PathBuf>
         chunk.clear();
         Ok(())
     };
-    for (k, ke) in keys {
-        codec::put_key_entry(&mut chunk, k, ke);
+    let x = s.extras();
+    let mut records = keys
+        .map(|(k, ke)| Rec::Key(k, ke))
+        .chain(x.events.list.values().map(|e| Rec::Event(e)))
+        .chain(x.subs.iter().map(|(n, st)| Rec::Sub(n, st)))
+        .chain(std::iter::once(Rec::Trim(x.events.trimmed)));
+    for r in &mut records {
+        match r {
+            Rec::Key(k, ke) => {
+                codec::put_u8(&mut chunk, 0);
+                codec::put_key_entry(&mut chunk, k, ke);
+            }
+            Rec::Event(e) => {
+                codec::put_u8(&mut chunk, 1);
+                codec::put_event(&mut chunk, e);
+            }
+            Rec::Sub(n, st) => {
+                codec::put_u8(&mut chunk, 2);
+                codec::put_sub_state(&mut chunk, n, st);
+            }
+            Rec::Trim((r, i)) => {
+                codec::put_u8(&mut chunk, 3);
+                codec::put_u64(&mut chunk, r);
+                codec::put_u32(&mut chunk, i);
+            }
+        }
         count += 1;
         if chunk.len() >= CHUNK {
             flush(&mut chunk, &mut w)?;
@@ -102,6 +136,11 @@ pub(crate) fn load(path: &Path, shard: u16) -> Result<Snapshot, String> {
     let mut at = HEADER_LEN;
     let mut hash = Xxh3::new();
     let mut entries = Vec::new();
+    let mut x = Extras {
+        shard,
+        ..Extras::default()
+    };
+    let mut records = 0u64;
     loop {
         if b.len() - at < 4 {
             return Err("no footer (incomplete snapshot)".into());
@@ -122,7 +161,21 @@ pub(crate) fn load(path: &Path, shard: u16) -> Result<Snapshot, String> {
         hash.update(payload);
         let mut d = Dec::new(payload);
         while !d.is_empty() {
-            entries.push(d.key_entry().map_err(|e| format!("chunk at {at}: {e}"))?);
+            let bad = |e: codec::DecodeError| format!("chunk at {at}: {e}");
+            match d.u8().map_err(bad)? {
+                0 => entries.push(d.key_entry().map_err(bad)?),
+                1 => {
+                    let e = d.event(shard).map_err(bad)?;
+                    x.events.list.insert(e.pos(), Arc::new(e));
+                }
+                2 => {
+                    let (n, st) = d.sub_state(shard).map_err(bad)?;
+                    x.subs.insert(n, Arc::new(st));
+                }
+                3 => x.events.trimmed = (d.u64().map_err(bad)?, d.u32().map_err(bad)?),
+                t => return Err(format!("chunk at {at}: bad record tag {t}")),
+            }
+            records += 1;
         }
         at += 8 + len;
     }
@@ -142,13 +195,13 @@ pub(crate) fn load(path: &Path, shard: u16) -> Result<Snapshot, String> {
             h.seq
         ));
     }
-    if count != entries.len() as u64 {
-        return Err(format!("footer says {count} keys, found {}", entries.len()));
+    if count != records {
+        return Err(format!("footer says {count} records, found {records}"));
     }
     if digest != hash.digest() {
         return Err("xxh3 checksum mismatch".into());
     }
-    Snapshot::from_parts(rev, next_id, entries)
+    Snapshot::from_parts(rev, next_id, entries, x)
 }
 
 /// Snapshot files in `dir`, newest first, as `(rev, path)`.

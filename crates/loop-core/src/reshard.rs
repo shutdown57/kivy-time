@@ -82,6 +82,10 @@ pub fn reshard(path: &Path, to: u16, cfg: &StoreConfig) -> Result<ReshardReport,
         (a.wrapping_add(d), n + c)
     });
     let rev = old.iter().map(|s| s.rev()).max().unwrap_or(0);
+    let subs = old
+        .first()
+        .map(|s| crate::subs::reset(s.subs()))
+        .unwrap_or_default();
 
     let mut parts: Vec<Vec<(Key, KeyEntry)>> = (0..to).map(|_| Vec::new()).collect();
     for s in &old {
@@ -104,7 +108,12 @@ pub fn reshard(path: &Path, to: u16, cfg: &StoreConfig) -> Result<ReshardReport,
     for (i, entries) in parts.into_iter().enumerate() {
         let i = u16::try_from(i).expect("< to");
         let next_id = entries.len() as u64;
-        let snap = Snapshot::from_parts(rev, next_id, entries).map_err(OpenError::Corrupt)?;
+        let x = crate::engine::Extras {
+            shard: i,
+            subs: subs.clone(),
+            ..Default::default()
+        };
+        let snap = Snapshot::from_parts(rev, next_id, entries, x).map_err(OpenError::Corrupt)?;
         let dir = staging.join(format!("shard-{i}/snap"));
         fsutil::create_dir_durable(&dir).map_err(io_err("creating a staging shard"))?;
         let file = snapshot::write(&dir, i, &snap).map_err(io_err("writing a staging snapshot"))?;

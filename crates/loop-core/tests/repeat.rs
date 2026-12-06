@@ -60,7 +60,7 @@ fn fire(e: &mut MemoryEngine, key: &str, now: i64, catch_up: Option<CatchUp>) ->
         },
         now,
     ) {
-        OpResult::Fired { fired, .. } => fired.iter().map(|f| (f.time.0, f.missed)).collect(),
+        OpResult::Fired { events, .. } => events.iter().map(|f| (f.time.0, f.missed)).collect(),
         r => panic!("{r:?}"),
     }
 }
@@ -219,7 +219,13 @@ fn startup_catch_up_and_stale_items() {
         },
         t0 + 50 * S,
     );
-    assert_eq!(r, OpResult::Fired { rev, fired: vec![] });
+    assert_eq!(
+        r,
+        OpResult::Fired {
+            rev,
+            events: vec![]
+        }
+    );
 }
 
 #[test]

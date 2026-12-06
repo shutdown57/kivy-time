@@ -10,7 +10,8 @@ use loop_core::{
 
 use crate::config::{self, Config, DurabilityMode};
 
-/// Core settings from `[storage]`, `[durability]`, `[limits]` and `[scheduler]`.
+/// Core settings from `[storage]`, `[durability]`, `[limits]`, `[scheduler]`
+/// and `[events]` (`subscriber_queue` is used by the servers, P8+).
 /// `durability.flush_interval_ms` needs no setting: the flusher syncs as soon
 /// as there is unsynced data, which is always within the interval.
 #[must_use]
@@ -30,6 +31,11 @@ pub fn db_config(cfg: &Config, recovery: RecoveryMode) -> DbConfig {
                 key_max_bytes: l.key_max_bytes as usize,
                 value_max_bytes: l.value_max_bytes as usize,
                 txn_max_ops: l.txn_max_ops as usize,
+                event_window_ns: i64::try_from(
+                    cfg.events.replay_window_secs.saturating_mul(1_000_000_000),
+                )
+                .unwrap_or(i64::MAX),
+                event_max: usize::try_from(cfg.events.replay_max_events).unwrap_or(usize::MAX),
             },
             recovery,
         },

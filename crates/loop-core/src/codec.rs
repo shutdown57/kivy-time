@@ -7,7 +7,9 @@ use imbl::OrdMap;
 use serde_json::value::RawValue;
 
 use crate::entry::{Check, Cond, Entries, Entry, EntryState, Key, KeyEntry, Mode, Op, Repeat};
+use crate::events::{EvPos, Event, EventId, Filter};
 use crate::schedule::{CatchUp, Limits, ScheduleSpec};
+use crate::subs::{Deliver, DlqAction, SubConfig, SubState};
 use crate::time::Nanos;
 use crate::value::Value;
 
@@ -27,6 +29,10 @@ pub(crate) mod tag {
     pub const SWEEP: u8 = 6;
     pub const REPEAT: u8 = 7;
     pub const FIRE: u8 = 8;
+    pub const SUB_CREATE: u8 = 9;
+    pub const SUB_DELETE: u8 = 10;
+    pub const SUB_ACK: u8 = 11;
+    pub const SUB_DLQ: u8 = 12;
 }
 
 // ---------- encoding ----------
@@ -122,6 +128,10 @@ pub(crate) fn op_tag(op: &Op) -> u8 {
         Op::RetentionSweep => tag::SWEEP,
         Op::Repeat { .. } => tag::REPEAT,
         Op::Fire { .. } => tag::FIRE,
+        Op::SubCreate { .. } => tag::SUB_CREATE,
+        Op::SubDelete { .. } => tag::SUB_DELETE,
+        Op::SubAck { .. } => tag::SUB_ACK,
+        Op::SubDlq { .. } => tag::SUB_DLQ,
     }
 }
 
@@ -217,6 +227,99 @@ pub(crate) fn put_op_body(b: &mut Vec<u8>, op: &Op) {
                 put_i64(b, t.0);
                 put_u32(b, *seq);
             }
+        }
+        Op::SubCreate { name, cfg } => {
+            put_bytes(b, name.as_bytes());
+            put_sub_config(b, cfg);
+        }
+        Op::SubDelete { name } => put_bytes(b, name.as_bytes()),
+        Op::SubAck { name, ids } => {
+            put_bytes(b, name.as_bytes());
+            put_positions(b, ids.iter().copied());
+        }
+        Op::SubDlq { name, ids, action } => {
+            put_bytes(b, name.as_bytes());
+            put_positions(b, ids.iter().copied());
+            put_u8(
+                b,
+                match action {
+                    DlqAction::Add => 0,
+                    DlqAction::Replay => 1,
+                    DlqAction::Purge => 2,
+                },
+            );
+        }
+    }
+}
+
+fn len32(n: usize) -> u32 {
+    u32::try_from(n).expect("fewer than 4G items")
+}
+
+fn put_positions(b: &mut Vec<u8>, ps: impl ExactSizeIterator<Item = EvPos>) {
+    put_u32(b, len32(ps.len()));
+    for (r, i) in ps {
+        put_u64(b, r);
+        put_u32(b, i);
+    }
+}
+
+fn dur_ns(d: std::time::Duration) -> u64 {
+    u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
+}
+
+fn put_sub_config(b: &mut Vec<u8>, c: &SubConfig) {
+    match &c.filter {
+        Filter::Key(k) => {
+            put_u8(b, 0);
+            put_bytes(b, k.as_bytes());
+        }
+        Filter::Prefix(p) => {
+            put_u8(b, 1);
+            put_bytes(b, p.as_bytes());
+        }
+    }
+    put_u64(b, dur_ns(c.ack_wait));
+    put_u32(b, c.max_inflight);
+    put_u32(b, c.max_deliveries);
+    put_u32(b, len32(c.backoff.len()));
+    for d in &c.backoff {
+        put_u64(b, dur_ns(*d));
+    }
+    put_u8(b, u8::from(c.ordered_per_key));
+    match c.deliver {
+        Deliver::All => put_u8(b, 0),
+        Deliver::New => put_u8(b, 1),
+        Deliver::From(t) => {
+            put_u8(b, 2);
+            put_i64(b, t.0);
+        }
+    }
+}
+
+/// An event without its shard (the file's) and delivery count.
+pub(crate) fn put_event(b: &mut Vec<u8>, e: &Event) {
+    put_u64(b, e.id.rev);
+    put_u32(b, e.id.idx);
+    put_bytes(b, e.key.as_bytes());
+    put_u32(b, e.seq);
+    put_i64(b, e.time.0);
+    put_value(b, &e.value);
+    put_i64(b, e.fired_at.0);
+    put_i64(b, e.late_by_ns);
+    put_u64(b, e.missed);
+}
+
+pub(crate) fn put_sub_state(b: &mut Vec<u8>, name: &str, st: &SubState) {
+    put_bytes(b, name.as_bytes());
+    put_sub_config(b, &st.cfg);
+    put_u64(b, st.floor.0);
+    put_u32(b, st.floor.1);
+    put_positions(b, st.acked.iter().copied());
+    for m in [&st.dlq, &st.retry] {
+        put_u32(b, len32(m.len()));
+        for e in m.values() {
+            put_event(b, e);
         }
     }
 }
@@ -387,6 +490,90 @@ impl<'a> Dec<'a> {
         })
     }
 
+    fn positions(&mut self) -> Result<Vec<EvPos>, DecodeError> {
+        let n = self.u32()? as usize;
+        let mut v = Vec::with_capacity(n.min(1 << 16));
+        for _ in 0..n {
+            v.push((self.u64()?, self.u32()?));
+        }
+        Ok(v)
+    }
+
+    fn duration(&mut self) -> Result<std::time::Duration, DecodeError> {
+        Ok(std::time::Duration::from_nanos(self.u64()?))
+    }
+
+    fn sub_config(&mut self) -> Result<SubConfig, DecodeError> {
+        let filter = match self.u8()? {
+            0 => Filter::Key(self.key()?),
+            1 => Filter::Prefix(self.str()?.into()),
+            _ => return self.err("bad filter tag"),
+        };
+        let ack_wait = self.duration()?;
+        let (max_inflight, max_deliveries) = (self.u32()?, self.u32()?);
+        let n = self.u32()? as usize;
+        let backoff = (0..n).map(|_| self.duration()).collect::<Result<_, _>>()?;
+        let ordered_per_key = self.bool()?;
+        let deliver = match self.u8()? {
+            0 => Deliver::All,
+            1 => Deliver::New,
+            2 => Deliver::From(Nanos(self.i64()?)),
+            _ => return self.err("bad deliver tag"),
+        };
+        Ok(SubConfig {
+            filter,
+            ack_wait,
+            max_inflight,
+            max_deliveries,
+            backoff,
+            ordered_per_key,
+            deliver,
+        })
+    }
+
+    pub(crate) fn event(&mut self, shard: u16) -> Result<Event, DecodeError> {
+        Ok(Event {
+            id: EventId {
+                shard,
+                rev: self.u64()?,
+                idx: self.u32()?,
+            },
+            key: self.key()?,
+            seq: self.u32()?,
+            time: Nanos(self.i64()?),
+            value: self.value()?,
+            fired_at: Nanos(self.i64()?),
+            late_by_ns: self.i64()?,
+            missed: self.u64()?,
+            delivery_count: 1,
+        })
+    }
+
+    pub(crate) fn sub_state(&mut self, shard: u16) -> Result<(Key, SubState), DecodeError> {
+        let name = self.key()?;
+        let cfg = self.sub_config()?;
+        let floor = (self.u64()?, self.u32()?);
+        let acked = self.positions()?.into_iter().collect();
+        let mut maps = [imbl::OrdMap::new(), imbl::OrdMap::new()];
+        for m in &mut maps {
+            for _ in 0..self.u32()? {
+                let e = self.event(shard)?;
+                m.insert(e.pos(), Arc::new(e));
+            }
+        }
+        let [dlq, retry] = maps;
+        Ok((
+            name,
+            SubState {
+                cfg,
+                floor,
+                acked,
+                dlq,
+                retry,
+            },
+        ))
+    }
+
     fn mode_tag(&mut self, t: u8) -> Result<Mode, DecodeError> {
         match t {
             1 => Ok(Mode::Single),
@@ -488,6 +675,25 @@ impl<'a> Dec<'a> {
                     catch_up,
                     at,
                 }
+            }
+            tag::SUB_CREATE => Op::SubCreate {
+                name: self.key()?,
+                cfg: self.sub_config()?,
+            },
+            tag::SUB_DELETE => Op::SubDelete { name: self.key()? },
+            tag::SUB_ACK => Op::SubAck {
+                name: self.key()?,
+                ids: self.positions()?,
+            },
+            tag::SUB_DLQ => {
+                let (name, ids) = (self.key()?, self.positions()?);
+                let action = match self.u8()? {
+                    0 => DlqAction::Add,
+                    1 => DlqAction::Replay,
+                    2 => DlqAction::Purge,
+                    _ => return self.err("bad DLQ action"),
+                };
+                Op::SubDlq { name, ids, action }
             }
             _ => return self.err("bad op tag"),
         })
@@ -669,6 +875,31 @@ mod tests {
                 items: vec![],
                 catch_up: None,
                 at: Nanos(-6),
+            },
+            Op::SubCreate {
+                name: Arc::from("s"),
+                cfg: SubConfig {
+                    filter: Filter::Key(Arc::from("k")),
+                    deliver: Deliver::From(Nanos(-3)),
+                    ordered_per_key: true,
+                    ..SubConfig::default()
+                },
+            },
+            Op::SubCreate {
+                name: Arc::from("t"),
+                cfg: SubConfig::default(),
+            },
+            Op::SubDelete {
+                name: Arc::from("s"),
+            },
+            Op::SubAck {
+                name: Arc::from("s"),
+                ids: vec![(1, 2), (u64::MAX, 0)],
+            },
+            Op::SubDlq {
+                name: Arc::from("s"),
+                ids: vec![(3, 4)],
+                action: DlqAction::Purge,
             },
         ];
         for op in &ops {

@@ -203,6 +203,7 @@ impl Store {
 
         let mut report = RecoveryReport::default();
         let mut snap = Snapshot::default();
+        snap.set_shard(shard);
         for (rev, path) in snapshot::list(&snap_dir).map_err(io_err("listing snapshots"))? {
             match snapshot::load(&path, shard) {
                 Ok(s) => {

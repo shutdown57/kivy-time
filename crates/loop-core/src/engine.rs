@@ -13,11 +13,12 @@ use imbl::shared_ptr::DefaultSharedPtr;
 use imbl::{GenericHashMap, OrdMap, OrdSet};
 
 use crate::entry::{
-    Check, Cond, Entries, Entry, EntryState, Fired, Key, KeyEntry, KeyId, Mode, Op, OpResult,
-    Repeat,
+    Check, Cond, Entries, Entry, EntryState, Key, KeyEntry, KeyId, Mode, Op, OpResult, Repeat,
 };
 use crate::error::Error;
+use crate::events::{Event, EventId, EventLog};
 use crate::schedule::{CATCH_UP_MAX, CatchUp};
+use crate::subs::{self, Subs};
 use crate::time::{Nanos, TimeRange};
 use crate::value::Value;
 
@@ -40,6 +41,11 @@ pub struct Limits {
     pub key_max_bytes: usize,
     pub value_max_bytes: usize,
     pub txn_max_ops: usize,
+    /// Retained events older than this are trimmed (unless a durable
+    /// subscription still needs them).
+    pub event_window_ns: i64,
+    /// At most this many retained events (same exception).
+    pub event_max: usize,
 }
 
 impl Default for Limits {
@@ -48,6 +54,8 @@ impl Default for Limits {
             key_max_bytes: 1024,
             value_max_bytes: 1 << 20,
             txn_max_ops: 1000,
+            event_window_ns: 3_600_000_000_000,
+            event_max: 1_000_000,
         }
     }
 }
@@ -57,6 +65,8 @@ impl Limits {
         key_max_bytes: usize::MAX,
         value_max_bytes: usize::MAX,
         txn_max_ops: usize::MAX,
+        event_window_ns: i64::MAX,
+        event_max: usize::MAX,
     };
 
     fn check_key(&self, key: &str) -> Result<(), Error> {
@@ -138,6 +148,18 @@ pub struct Snapshot {
     ids: FastMap<KeyId, Key>,
     idx: TimeIdx,
     next_id: KeyId,
+    /// Not stored: set when the shard is opened (event ids carry it).
+    shard: u16,
+    events: EventLog,
+    subs: Subs,
+}
+
+/// The parts of a snapshot besides keys.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Extras {
+    pub shard: u16,
+    pub events: EventLog,
+    pub subs: Subs,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -308,6 +330,30 @@ impl Snapshot {
         out
     }
 
+    /// The shard's retained events.
+    #[must_use]
+    pub fn events(&self) -> &EventLog {
+        &self.events
+    }
+
+    /// Durable subscription state in this shard.
+    #[must_use]
+    pub fn subs(&self) -> &Subs {
+        &self.subs
+    }
+
+    pub(crate) fn extras(&self) -> Extras {
+        Extras {
+            shard: self.shard,
+            events: self.events.clone(),
+            subs: self.subs.clone(),
+        }
+    }
+
+    pub(crate) fn set_shard(&mut self, shard: u16) {
+        self.shard = shard;
+    }
+
     /// The earliest pending time.
     #[must_use]
     pub fn first_due(&self) -> Option<Nanos> {
@@ -368,10 +414,14 @@ impl Snapshot {
         rev: u64,
         next_id: KeyId,
         entries: Vec<(Key, KeyEntry)>,
+        x: Extras,
     ) -> Result<Self, String> {
         let mut s = Self {
             rev,
             next_id,
+            shard: x.shard,
+            events: x.events,
+            subs: x.subs,
             ..Self::default()
         };
         for (k, ke) in entries {
@@ -584,7 +634,13 @@ impl MemoryEngine {
     /// Re-applies a logged op during recovery, without limits (they may have
     /// been lowered since), and returns the rev it produced. Not published.
     pub(crate) fn replay(&mut self, op: Op, ts: Nanos) -> Result<u64, Error> {
-        let limits = std::mem::replace(&mut self.limits, Limits::UNLIMITED);
+        // Size limits may have been lowered since; event retention applies as configured.
+        let unlimited = Limits {
+            event_window_ns: self.limits.event_window_ns,
+            event_max: self.limits.event_max,
+            ..Limits::UNLIMITED
+        };
+        let limits = std::mem::replace(&mut self.limits, unlimited);
         let r = self.apply_one(op, ts);
         self.limits = limits;
         r.map(|_| self.snap.rev)
@@ -628,10 +684,18 @@ impl MemoryEngine {
                 self.limits.txn_max_ops
             )));
         }
-        if ops
-            .iter()
-            .any(|o| matches!(o, Op::Txn { .. } | Op::RetentionSweep | Op::Fire { .. }))
-        {
+        if ops.iter().any(|o| {
+            matches!(
+                o,
+                Op::Txn { .. }
+                    | Op::RetentionSweep
+                    | Op::Fire { .. }
+                    | Op::SubCreate { .. }
+                    | Op::SubDelete { .. }
+                    | Op::SubAck { .. }
+                    | Op::SubDlq { .. }
+            )
+        }) {
             return Err(Error::InvalidArgument(
                 "a txn may not contain a txn or a retention sweep".into(),
             ));
@@ -767,7 +831,17 @@ fn write(
             items,
             catch_up,
             at,
-        } => Ok(fire(s, items, catch_up, at, rev)),
+        } => Ok(fire(s, lim, items, catch_up, at, rev)),
+        Op::SubCreate { name, cfg } => {
+            sub_op(s, rev, |log, subs| subs::create(log, subs, name, cfg))
+        }
+        Op::SubDelete { name } => sub_op(s, rev, |_, subs| {
+            Ok(u64::from(subs.remove(&name).is_some()))
+        }),
+        Op::SubAck { name, ids } => sub_op(s, rev, |log, subs| subs::ack(log, subs, &name, &ids)),
+        Op::SubDlq { name, ids, action } => sub_op(s, rev, |log, subs| {
+            subs::dlq(log, subs, &name, &ids, action)
+        }),
         Op::Txn { .. } => unreachable!("handled by MemoryEngine::txn"),
     }
 }
@@ -1037,6 +1111,7 @@ fn cancel_repeat(idx: &mut TimeIdx, ke: &mut KeyEntry) {
 /// key fire as one-offs.
 fn fire(
     s: &mut Snapshot,
+    lim: &Limits,
     items: Vec<(Key, Nanos, u32)>,
     catch_up: Option<CatchUp>,
     now: Nanos,
@@ -1135,19 +1210,57 @@ fn fire(
         ke.mod_rev = rev;
         ke.version += 1;
         ke.updated = now;
-        out.extend(fires.into_iter().enumerate().map(|(i, t)| Fired {
-            key: key.clone(),
-            time: t,
-            seq,
-            value: value.clone(),
-            missed: if i == 0 { missed } else { 0 },
-        }));
+        for (i, t) in fires.into_iter().enumerate() {
+            let idx = u32::try_from(out.len()).expect("fire batches are far below 4G events");
+            let ev = Arc::new(Event {
+                id: EventId {
+                    shard: s.shard,
+                    rev,
+                    idx,
+                },
+                key: key.clone(),
+                seq,
+                time: t,
+                value: value.clone(),
+                fired_at: now,
+                late_by_ns: now.0.saturating_sub(t.0),
+                missed: if i == 0 { missed } else { 0 },
+                delivery_count: 1,
+            });
+            s.events.list.insert(ev.pos(), ev.clone());
+            out.push(ev);
+        }
+    }
+    if touched {
+        subs::after_fire(
+            &mut s.events,
+            &mut s.subs,
+            now,
+            lim.event_window_ns,
+            lim.event_max,
+        );
     }
     (
         OpResult::Fired {
             rev: if touched { rev } else { s.rev },
-            fired: out,
+            events: out,
         },
         touched,
     )
+}
+
+/// Runs a subscription op; changed when it reports a count above 0.
+fn sub_op(
+    s: &mut Snapshot,
+    rev: u64,
+    f: impl FnOnce(&EventLog, &mut Subs) -> Result<u64, Error>,
+) -> Result<(OpResult, bool), Error> {
+    let n = f(&s.events, &mut s.subs)?;
+    Ok((
+        OpResult::Count {
+            rev: if n > 0 { rev } else { s.rev },
+            n,
+        },
+        n > 0,
+    ))
 }

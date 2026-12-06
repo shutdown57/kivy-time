@@ -28,8 +28,31 @@ pub struct Config {
     pub limits: Limits,
     pub time: Time,
     pub scheduler: Scheduler,
+    pub events: Events,
     pub log: Log,
     pub metrics: Metrics,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Events {
+    /// Fired events are kept this long for watch resume and new subscriptions
+    /// (longer while a durable subscription still needs them).
+    pub replay_window_secs: u64,
+    /// At most this many retained events per shard (same exception).
+    pub replay_max_events: u64,
+    /// Queue length of each plain-watch subscriber.
+    pub subscriber_queue: u32,
+}
+
+impl Default for Events {
+    fn default() -> Self {
+        Self {
+            replay_window_secs: 3600,
+            replay_max_events: 1_000_000,
+            subscriber_queue: 1024,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -283,6 +306,7 @@ const SECTIONS: &[&str] = &[
     "limits",
     "time",
     "scheduler",
+    "events",
     "log",
     "metrics",
 ];

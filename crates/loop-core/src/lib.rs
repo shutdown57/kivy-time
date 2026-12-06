@@ -14,19 +14,21 @@ pub mod scheduler;
 pub mod shard;
 mod snapshot;
 pub mod store;
+pub mod subs;
 pub mod time;
 pub mod value;
 pub mod wal;
 
 pub use engine::{HistoryQuery, Limits, MemoryEngine, Page, RangeCursor, Reader, Snapshot, Stats};
-pub use entry::{
-    Check, Cond, Entry, EntryState, Fired, Key, KeyEntry, KeyId, Mode, Op, OpResult, Repeat,
-};
+pub use entry::{Check, Cond, Entry, EntryState, Key, KeyEntry, KeyId, Mode, Op, OpResult, Repeat};
 pub use error::Error;
-pub use events::{Delivery, Event, EventId, EventRouter, Filter, Overflow, Subscription};
+pub use events::{
+    Cursor, Delivery, EvPos, Event, EventId, EventLog, EventRouter, Filter, Overflow, Subscription,
+};
 pub use reshard::{ReshardReport, reshard};
 pub use scheduler::{SchedulerConfig, TestClock};
 pub use shard::{Db, DbConfig, DurabilityMode, Request, Results, View};
 pub use store::{DataDir, OpenError, RecoveryMode, RecoveryReport, Store, StoreConfig, verify_dir};
+pub use subs::{Deliver, DlqAction, SubConfig, SubInfo, SubState};
 pub use value::Value;
 pub use wal::{Durability, FlushLimits};

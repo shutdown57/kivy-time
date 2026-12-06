@@ -1,10 +1,13 @@
-//! Due events and plain-watch routing: an exact-key map plus prefixes, each
-//! subscriber with its own bounded queue (no global broadcast).
+//! Due events, the retained event log, and plain-watch routing: an
+//! exact-key map plus prefixes, each subscriber with its own bounded queue
+//! (no global broadcast).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::ops::Bound;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use imbl::OrdMap;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::{TryRecvError, TrySendError};
 
@@ -45,10 +48,113 @@ pub struct Event {
     pub delivery_count: u32,
 }
 
+/// An event's place in its shard's log: `(rev, idx)`.
+pub type EvPos = (u64, u32);
+
+impl Event {
+    #[must_use]
+    pub fn pos(&self) -> EvPos {
+        (self.id.rev, self.id.idx)
+    }
+}
+
+/// A shard's retained events, part of its state (WAL + snapshots).
+#[derive(Clone, Debug, Default)]
+pub struct EventLog {
+    pub(crate) list: OrdMap<EvPos, Arc<Event>>,
+    /// Everything at or before this was trimmed.
+    pub(crate) trimmed: EvPos,
+}
+
+impl EventLog {
+    /// Retained events after `p`, in order.
+    pub fn after(&self, p: EvPos) -> impl Iterator<Item = &Arc<Event>> {
+        self.list
+            .range((Bound::Excluded(p), Bound::Unbounded))
+            .map(|(_, e)| e)
+    }
+
+    #[must_use]
+    pub fn trimmed(&self) -> EvPos {
+        self.trimmed
+    }
+
+    #[must_use]
+    pub fn last(&self) -> EvPos {
+        self.list.get_max().map_or(self.trimmed, |(p, _)| *p)
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+}
+
+/// A plain-watch resume position: the last event seen, per shard.
+/// Text form: `rev.idx` per shard, comma separated (`12.0,7.3`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cursor(pub Vec<EvPos>);
+
+impl Cursor {
+    pub fn advance(&mut self, e: &Event) {
+        let i = usize::from(e.id.shard);
+        if self.0.len() <= i {
+            self.0.resize(i + 1, (0, 0));
+        }
+        self.0[i] = self.0[i].max(e.pos());
+    }
+}
+
+impl std::fmt::Display for Cursor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (i, (r, x)) in self.0.iter().enumerate() {
+            write!(f, "{}{r}.{x}", if i > 0 { "," } else { "" })?;
+        }
+        Ok(())
+    }
+}
+
+impl std::str::FromStr for Cursor {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        if s.is_empty() {
+            return Ok(Self::default());
+        }
+        s.split(',')
+            .map(|p| {
+                let (r, x) = p
+                    .split_once('.')
+                    .ok_or_else(|| format!("bad cursor part {p:?} (want rev.idx)"))?;
+                Ok((
+                    r.parse().map_err(|_| format!("bad rev {r:?}"))?,
+                    x.parse().map_err(|_| format!("bad idx {x:?}"))?,
+                ))
+            })
+            .collect::<Result<_, String>>()
+            .map(Self)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Filter {
     Key(Key),
     Prefix(Box<str>),
+}
+
+impl Filter {
+    #[must_use]
+    pub fn matches(&self, key: &str) -> bool {
+        match self {
+            Self::Key(k) => **k == *key,
+            Self::Prefix(p) => key.starts_with(&**p),
+        }
+    }
 }
 
 /// What happens when a subscriber's queue is full.
@@ -66,6 +172,11 @@ pub enum Delivery {
     Event(Arc<Event>),
     /// `n` events were dropped here because the queue was full.
     Lagged(u64),
+    /// Resuming: this shard's events from the cursor on were no longer
+    /// retained; delivery continues with the oldest retained one.
+    Reset {
+        shard: u16,
+    },
 }
 
 #[derive(Debug)]
@@ -131,7 +242,12 @@ impl EventRouter {
                 overflow,
             },
         );
-        Subscription { rx, lagged }
+        Subscription {
+            rx,
+            lagged,
+            pending: VecDeque::new(),
+            skip: Vec::new(),
+        }
     }
 
     /// Delivers to every matching subscriber without blocking.
@@ -173,25 +289,74 @@ impl EventRouter {
 pub struct Subscription {
     rx: mpsc::Receiver<Arc<Event>>,
     lagged: Arc<AtomicU64>,
+    /// Replayed deliveries, given before live ones.
+    pending: VecDeque<Delivery>,
+    /// Per shard: live events at or before this were replayed already.
+    skip: Vec<EvPos>,
 }
 
 impl Subscription {
+    /// Queues replayed events from `logs` (one per shard) after `from`.
+    pub(crate) fn replay<'a>(
+        &mut self,
+        filter: &Filter,
+        from: &Cursor,
+        logs: impl Iterator<Item = &'a EventLog>,
+    ) {
+        for (i, log) in logs.enumerate() {
+            let mut start = from.0.get(i).copied().unwrap_or((0, 0));
+            if start < log.trimmed {
+                self.pending.push_back(Delivery::Reset {
+                    shard: u16::try_from(i).expect("shard fits u16"),
+                });
+                start = log.trimmed;
+            }
+            self.pending.extend(
+                log.after(start)
+                    .filter(|e| filter.matches(&e.key))
+                    .map(|e| Delivery::Event(e.clone())),
+            );
+            self.skip.push(log.last());
+        }
+    }
+
+    /// Drops live events that were already replayed.
+    fn fresh(&self, e: Arc<Event>) -> Option<Delivery> {
+        let seen = self
+            .skip
+            .get(usize::from(e.id.shard))
+            .is_some_and(|s| e.pos() <= *s);
+        (!seen).then_some(Delivery::Event(e))
+    }
+
     /// The next delivery; `None` once disconnected and drained.
     pub async fn recv(&mut self) -> Option<Delivery> {
+        if let Some(d) = self.pending.pop_front() {
+            return Some(d);
+        }
         loop {
             match self.rx.try_recv() {
-                Ok(e) => return Some(Delivery::Event(e)),
+                Ok(e) => {
+                    if let Some(d) = self.fresh(e) {
+                        return Some(d);
+                    }
+                }
                 // Queue drained: report drops before waiting for newer events.
-                Err(e) => {
+                Err(err) => {
                     let n = self.lagged.swap(0, Ordering::Relaxed);
                     if n > 0 {
                         return Some(Delivery::Lagged(n));
                     }
-                    if e == TryRecvError::Disconnected {
+                    if err == TryRecvError::Disconnected {
                         return None;
                     }
-                    if let Some(ev) = self.rx.recv().await {
-                        return Some(Delivery::Event(ev));
+                    match self.rx.recv().await {
+                        Some(e) => {
+                            if let Some(d) = self.fresh(e) {
+                                return Some(d);
+                            }
+                        }
+                        None => continue,
                     }
                 }
             }
@@ -205,12 +370,17 @@ impl Subscription {
 
     /// The next delivery if one is ready.
     pub fn try_recv(&mut self) -> Option<Delivery> {
-        match self.rx.try_recv() {
-            Ok(e) => Some(Delivery::Event(e)),
-            Err(_) => match self.lagged.swap(0, Ordering::Relaxed) {
-                0 => None,
-                n => Some(Delivery::Lagged(n)),
-            },
+        if let Some(d) = self.pending.pop_front() {
+            return Some(d);
+        }
+        while let Ok(e) = self.rx.try_recv() {
+            if let Some(d) = self.fresh(e) {
+                return Some(d);
+            }
+        }
+        match self.lagged.swap(0, Ordering::Relaxed) {
+            0 => None,
+            n => Some(Delivery::Lagged(n)),
         }
     }
 }
@@ -242,6 +412,7 @@ mod tests {
             .map(|d| match d {
                 Delivery::Event(e) => format!("{}#{}", e.key, e.id.idx),
                 Delivery::Lagged(n) => format!("lagged{n}"),
+                Delivery::Reset { shard } => format!("reset{shard}"),
             })
             .collect()
     }
@@ -267,4 +438,13 @@ mod tests {
         assert_eq!(r.subscribers(), 2, "a dropped subscription is removed");
         assert_eq!(drain(&mut all), ["a/1#9"]);
     }
+}
+
+#[test]
+fn cursor_text() {
+    let c: Cursor = "12.0,7.3".parse().unwrap();
+    assert_eq!(c.0, [(12, 0), (7, 3)]);
+    assert_eq!(c.to_string(), "12.0,7.3");
+    assert!("12".parse::<Cursor>().is_err());
+    assert_eq!("".parse::<Cursor>().unwrap(), Cursor::default());
 }

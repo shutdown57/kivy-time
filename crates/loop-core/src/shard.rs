@@ -10,7 +10,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::engine::{HistoryQuery, Page, RangeCursor, Reader, Snapshot, Stats, range_cursor};
 use crate::entry::{Entry, Key, KeyEntry, Op, OpResult};
 use crate::error::Error;
-use crate::events::{EventRouter, Filter, Overflow, Subscription};
+use crate::events::{Cursor, EventRouter, Filter, Overflow, Subscription};
 use crate::router::shard_for;
 use crate::scheduler::{Lane, Scheduler, SchedulerConfig, Wake};
 use crate::store::{DataDir, OpenError, RecoveryReport, Store, StoreConfig};
@@ -77,6 +77,7 @@ pub struct Db {
     n: u16,
     router: Arc<EventRouter>,
     scheduler: Option<Scheduler>,
+    pub(crate) live: crate::subs::Live,
     _dir: DataDir,
 }
 
@@ -141,6 +142,7 @@ impl Db {
             n,
             router,
             scheduler: None,
+            live: crate::subs::Live::default(),
             _dir: dir,
         };
         if let (Some(sc), Some(wake)) = (&cfg.scheduler, wake) {
@@ -210,8 +212,13 @@ impl Db {
                     ))),
                 }
             }
-            Op::RetentionSweep | Op::Fire { .. } => Err(Error::InvalidArgument(
-                "RetentionSweep and Fire are sent to one shard with submit_to".into(),
+            Op::RetentionSweep
+            | Op::Fire { .. }
+            | Op::SubCreate { .. }
+            | Op::SubDelete { .. }
+            | Op::SubAck { .. }
+            | Op::SubDlq { .. } => Err(Error::InvalidArgument(
+                "per-shard ops (sweep, fire, subscriptions) go through submit_to or the Db subscription methods".into(),
             )),
         }
     }
@@ -292,6 +299,27 @@ impl Db {
         self.router.subscribe(filter, queue, overflow)
     }
 
+    /// `subscribe`, resumed after `from`: retained events after the cursor
+    /// come first (a `Reset` for a shard whose events from the cursor on
+    /// were trimmed), then live ones, without duplicates.
+    #[must_use]
+    pub fn watch(
+        &self,
+        filter: Filter,
+        queue: usize,
+        overflow: Overflow,
+        from: &Cursor,
+    ) -> Subscription {
+        let mut sub = self.router.subscribe(filter.clone(), queue, overflow);
+        let v = self.view(); // after subscribing: anything newer arrives live
+        sub.replay(
+            &filter,
+            from,
+            (0..usize::from(self.n)).map(|i| v.shard(i).events()),
+        );
+        sub
+    }
+
     #[must_use]
     pub fn router(&self) -> &Arc<EventRouter> {
         &self.router
@@ -337,7 +365,13 @@ fn op_key(op: &Op) -> Option<&Key> {
         | Op::Del { key }
         | Op::DelEntry { key, .. }
         | Op::Repeat { key, .. } => Some(key),
-        Op::Txn { .. } | Op::RetentionSweep | Op::Fire { .. } => None,
+        Op::Txn { .. }
+        | Op::RetentionSweep
+        | Op::Fire { .. }
+        | Op::SubCreate { .. }
+        | Op::SubDelete { .. }
+        | Op::SubAck { .. }
+        | Op::SubDlq { .. } => None,
     }
 }
 

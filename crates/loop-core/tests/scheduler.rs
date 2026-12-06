@@ -44,7 +44,7 @@ fn collect(sub: &mut Subscription, n: usize, wait: Duration) -> Vec<Arc<Event>> 
     while out.len() < n && Instant::now() < end {
         match sub.try_recv() {
             Some(Delivery::Event(e)) => out.push(e),
-            Some(Delivery::Lagged(l)) => panic!("lagged {l}"),
+            Some(d @ (Delivery::Lagged(_) | Delivery::Reset { .. })) => panic!("{d:?}"),
             None => std::thread::sleep(Duration::from_micros(200)),
         }
     }
@@ -168,13 +168,16 @@ fn startup_catch_up() {
     let v = db.view();
     assert_eq!(v.get("once").unwrap().latest().state, EntryState::Silent);
     let fired = |k: &str| v.get(k).unwrap().sched.as_ref().unwrap().fired;
+    // Same grid and anchor: a regular fire right after the startup pass
+    // counts for all three, so compare with `skip` (regular fires only).
+    let base = fired("skip");
+    assert!(base <= 1, "skip fired {base}");
     assert!(
-        fired("all") >= 5,
+        fired("all") - base >= 5,
         "all: {:?} now {now}",
         v.get("all").unwrap()
     );
-    assert_eq!(fired("one"), 1);
-    assert_eq!(fired("skip"), 0);
+    assert_eq!(fired("one") - base, 1);
     // All three continue on their 100 ms grid after now.
     for k in ["all", "one", "skip"] {
         let next = v.get(k).unwrap().latest().time.0;
