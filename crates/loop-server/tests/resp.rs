@@ -24,6 +24,7 @@ fn server(tweak: impl FnOnce(&mut Config)) -> Server {
     let mut cfg = Config::default();
     cfg.server.data_dir = Some(dir.path().join("data"));
     cfg.storage.shards = 2;
+    cfg.storage.wal_segment_bytes = 1 << 20; // no 64 MiB zero-fill per test
     tweak(&mut cfg);
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

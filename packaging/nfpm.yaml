@@ -1,0 +1,34 @@
+# .deb and .rpm from a release build:
+#   cargo build --release -p loop-cli && target/release/loop man --dir target/man
+#   for s in bash zsh fish; do target/release/loop completions $s > target/loop.$s; done
+#   VERSION=0.1.0 ARCH=amd64 nfpm pkg -f packaging/nfpm.yaml -p deb -t target/
+name: loop
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+maintainer: loop developers
+description: Time-keyed store and scheduler
+homepage: https://github.com/shutdown57/kv-time
+license: MIT OR Apache-2.0
+contents:
+  - src: target/release/loop
+    dst: /usr/bin/loop
+  - src: packaging/systemd/loop.service
+    dst: /usr/lib/systemd/system/loop.service
+  - src: packaging/systemd/loop-user.service
+    dst: /usr/lib/systemd/user/loop.service
+  - src: target/man/*.1
+    dst: /usr/share/man/man1/
+  - src: target/loop.bash
+    dst: /usr/share/bash-completion/completions/loop
+  - src: target/loop.zsh
+    dst: /usr/share/zsh/vendor-completions/_loop
+  - src: target/loop.fish
+    dst: /usr/share/fish/vendor_completions.d/loop.fish
+  - src: LICENSE-MIT
+    dst: /usr/share/doc/loop/LICENSE-MIT
+  - src: LICENSE-APACHE
+    dst: /usr/share/doc/loop/LICENSE-APACHE
+  - dst: /etc/loop
+    type: dir
+    file_info: { mode: 0755 }

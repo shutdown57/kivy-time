@@ -31,6 +31,7 @@ fn server(tweak: impl FnOnce(&mut Config)) -> Server {
     let mut cfg = Config::default();
     cfg.server.data_dir = Some(dir.path().join("data"));
     cfg.storage.shards = 2;
+    cfg.storage.wal_segment_bytes = 1 << 20; // no 64 MiB zero-fill per test
     tweak(&mut cfg);
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -642,10 +643,10 @@ fn stream_cap_and_subscriptions() {
     s.put("/v1/keys/job%2F1", &json!({"time": soon(200), "value": 7}));
     let t = Instant::now();
     let r = s
-        .post("/v1/subs/s/read", &json!({"wait": "3s", "max": 5}))
+        .post("/v1/subs/s/read", &json!({"wait": "10s", "max": 5}))
         .json();
     assert!(
-        t.elapsed() < Duration::from_secs(2),
+        t.elapsed() < Duration::from_secs(5),
         "returned when the event arrived"
     );
     let id = r["items"][0]["id"].as_str().unwrap().to_owned();

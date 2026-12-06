@@ -395,6 +395,20 @@ impl Store {
         }
         report.rev = engine.snapshot().rev();
 
+        // The writer always keeps the next segment ready. If it was never
+        // written to, drop it and resume in the one before: otherwise every
+        // restart would leave another preallocated segment behind.
+        if segs.len() > 1
+            && segs
+                .last()
+                .is_some_and(|s| s.bytes[HEADER_LEN..].iter().all(|&b| b == 0))
+        {
+            let spare = segs.pop().expect("checked above");
+            fs::remove_file(&spare.path)
+                .map_err(io_err(format!("removing {}", spare.path.display())))?;
+            fsutil::fsync_dir(&wal_dir).map_err(io_err("fsync WAL dir"))?;
+        }
+
         // Make everything replayed durable (it may still be only in the page cache).
         for s in &segs {
             File::open(&s.path)

@@ -23,6 +23,10 @@ export LOOP_PY_HOOK_PORT=$PY_HOOK LOOP_NODE_HOOK_PORT=$NODE_HOOK
 cat > "$T/loop.toml" <<TOML
 [server]
 data_dir = "$T/data"
+# Small: the defaults preallocate 64 MiB of WAL per shard.
+[storage]
+shards = 2
+wal_segment_bytes = 1048576
 [unix]
 path = "$T/loop.sock"
 [http]

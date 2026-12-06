@@ -414,6 +414,7 @@ fn render_metrics(st: &St) -> Result<Response> {
         .metrics
         .as_ref()
         .ok_or_else(|| ApiError::not_found("metrics are off ([metrics] enabled = false)"))?;
+    crate::metrics::sample(&st.db);
     Ok((
         [(header::CONTENT_TYPE, "text/plain; version=0.0.4")],
         h.render(),

@@ -29,6 +29,7 @@ fn open(dir: &Path, limits: Limits) -> Db {
     };
     cfg.store.limits = limits;
     cfg.store.engine = engine();
+    cfg.store.segment_bytes = 1 << 20; // no 64 MiB zero-fill per test
     Db::open(dir, 1, &cfg).unwrap().0
 }
 
@@ -138,11 +139,11 @@ async fn ack_redeliver_dlq() {
     let db = open(dir.path(), Limits::default());
     let c = SubConfig {
         max_deliveries: 2,
-        ..cfg(30)
+        ..cfg(300)
     };
     db.sub_create("s", c.clone()).await.unwrap();
     db.sub_create("s", c).await.unwrap(); // same config: fine
-    assert!(db.sub_create("s", cfg(31)).await.is_err());
+    assert!(db.sub_create("s", cfg(301)).await.is_err());
     fire(&db, &["a", "b", "c"]).await;
 
     let got = db.fetch("s", "w1", 10).await.unwrap();
@@ -154,13 +155,13 @@ async fn ack_redeliver_dlq() {
         "rest still in flight"
     );
 
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
     let again = db.fetch("s", "w2", 10).await.unwrap();
     assert_eq!(keys(&again), ["b#2", "c#2"]);
     assert!(db.ack("s", again[0].id).await.unwrap());
 
     // c reached max_deliveries: it goes to the DLQ instead of a third delivery.
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
     assert!(db.fetch("s", "w2", 10).await.unwrap().is_empty());
     let dead = db.dlq("s");
     assert_eq!(dead.iter().map(|e| &*e.key).collect::<Vec<_>>(), ["c"]);

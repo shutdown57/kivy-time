@@ -22,6 +22,12 @@ pub struct Def {
 pub const BUILD_INFO: &str = "loop_build_info";
 pub const START_TIME: &str = "loop_start_time_seconds";
 pub const DELIVERIES: &str = "loop_deliveries_total";
+pub const SHARD_REV: &str = "loop_shard_rev";
+pub const SHARD_DURABLE_REV: &str = "loop_shard_durable_rev";
+pub const KEYS: &str = "loop_keys";
+pub const ENTRIES: &str = "loop_entries";
+pub const PENDING: &str = "loop_pending_entries";
+pub const EVENTS: &str = "loop_events_retained";
 
 /// Every metric `loop` exports. Each phase adds its own here.
 pub const METRICS: &[Def] = &[
@@ -43,7 +49,61 @@ pub const METRICS: &[Def] = &[
         help: "Webhook and hook delivery attempts by outcome (ok, failed, dead = sent to the DLQ, gone = 410).",
         labels: &["kind", "target", "outcome"],
     },
+    Def {
+        name: SHARD_REV,
+        kind: Kind::Gauge,
+        help: "The shard's revision: one per changing op, so its rate is the write rate.",
+        labels: &["shard"],
+    },
+    Def {
+        name: SHARD_DURABLE_REV,
+        kind: Kind::Gauge,
+        help: "The shard's highest revision on stable storage; rev minus this is the flush lag.",
+        labels: &["shard"],
+    },
+    Def {
+        name: KEYS,
+        kind: Kind::Gauge,
+        help: "Keys in the shard.",
+        labels: &["shard"],
+    },
+    Def {
+        name: ENTRIES,
+        kind: Kind::Gauge,
+        help: "Entries in the shard.",
+        labels: &["shard"],
+    },
+    Def {
+        name: PENDING,
+        kind: Kind::Gauge,
+        help: "Pending (not yet fired) entries in the shard.",
+        labels: &["shard"],
+    },
+    Def {
+        name: EVENTS,
+        kind: Kind::Gauge,
+        help: "Events retained in the shard's log (for replay and subscriptions).",
+        labels: &["shard"],
+    },
 ];
+
+/// Sets the per-shard gauges from the current state (called per scrape).
+#[allow(clippy::cast_precision_loss)] // counts and revs far below 2^53
+pub fn sample(db: &loop_core::Db) {
+    let v = db.view();
+    for i in 0..usize::from(db.shards()) {
+        let (sv, shard) = (v.shard(i), i.to_string());
+        let s = sv.stats();
+        let set =
+            |name: &'static str, x: f64| metrics::gauge!(name, "shard" => shard.clone()).set(x);
+        set(SHARD_REV, s.rev as f64);
+        set(SHARD_DURABLE_REV, db.durability(i).durable_rev() as f64);
+        set(KEYS, s.keys as f64);
+        set(ENTRIES, s.entries as f64);
+        set(PENDING, s.pending as f64);
+        set(EVENTS, sv.events().len() as f64);
+    }
+}
 
 /// Registers help text for every metric with the installed recorder.
 pub fn describe() {
@@ -128,6 +188,42 @@ mod tests {
                 d.name
             );
         }
+    }
+
+    #[test]
+    fn shard_gauges_follow_the_data() {
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let (db, _) = loop_core::Db::open(dir.path(), 2, &loop_core::DbConfig::default()).unwrap();
+        let ops = (0..10)
+            .map(|i| loop_core::Op::Set {
+                key: Arc::from(format!("k{i}")),
+                time: loop_core::time::Nanos(4_000_000_000_000_000_000),
+                value: loop_core::Value::Int(i),
+                fire: true,
+                mode: None,
+            })
+            .collect();
+        let r = db.submit_blocking(ops, loop_core::DurabilityMode::Group);
+        assert!(r.iter().all(Result::is_ok));
+        let recorder = PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        metrics::with_local_recorder(&recorder, || sample(&db));
+        let out = handle.render();
+        let sum = |name: &str| -> f64 {
+            out.lines()
+                .filter(|l| l.starts_with(&format!("{name}{{")))
+                .map(|l| l.rsplit(' ').next().unwrap().parse::<f64>().unwrap())
+                .sum()
+        };
+        assert_eq!(sum(KEYS), 10.0, "{out}");
+        assert_eq!(sum(PENDING), 10.0);
+        assert_eq!(
+            sum(SHARD_REV),
+            sum(SHARD_DURABLE_REV),
+            "group writes are durable"
+        );
+        assert!(out.contains("loop_shard_rev{shard=\"1\"}"), "{out}");
     }
 
     #[test]

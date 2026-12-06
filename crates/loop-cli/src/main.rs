@@ -4,6 +4,10 @@ mod client;
 mod profile;
 
 use std::path::PathBuf;
+
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
@@ -220,12 +224,16 @@ fn main() -> ExitCode {
     let env: Env = std::env::vars().collect();
     match run(cli, &env) {
         Ok(()) => ExitCode::SUCCESS,
-        // `loop man | head`: the reader went away; not an error.
+        // `loop man | head`: the reader went away; not an error. A broken
+        // pipe to the server is one, though.
         Err(e)
-            if e.chain().any(|c| {
-                c.downcast_ref::<std::io::Error>()
-                    .is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe)
-            }) =>
+            if !e
+                .chain()
+                .any(<dyn std::error::Error>::is::<loop_client::ClientError>)
+                && e.chain().any(|c| {
+                    c.downcast_ref::<std::io::Error>()
+                        .is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe)
+                }) =>
         {
             ExitCode::SUCCESS
         }

@@ -1,0 +1,22 @@
+[workspace]
+members = ["cargo:."]
+
+# `dist plan` / `dist build` locally; `dist generate` rewrites release.yml.
+[dist]
+cargo-dist-version = "0.34.0"
+ci = "github"
+installers = []
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+]
+# Only the CLI ships (it holds the server); the libraries aren't published yet.
+dist = false
+features = ["mimalloc"]
+github-attestations = true
+cargo-auditable = true
+cargo-cyclonedx = true
+checksum = "sha256"
+pr-run-mode = "plan"

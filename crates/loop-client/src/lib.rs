@@ -172,14 +172,25 @@ impl Client {
             features: 0,
             token,
         });
-        wr.write_all(&hello.encode(0)).await?;
-        wr.flush().await?;
-        let welcome =
-            match Response::decode(&read_frame(&mut rd, loop_proto::DEFAULT_MAX_FRAME).await?)? {
-                Response::Welcome(w) => w,
-                Response::Error(e) => return Err(e.into()),
-                r => return Err(ClientError::Unexpected(format!("{r:?}"))),
-            };
+        // A server that refuses us (peer check, connection limit) sends its
+        // error and closes, maybe before our Hello is written: on a failed
+        // write, its error is still waiting to be read.
+        let sent = async {
+            wr.write_all(&hello.encode(0)).await?;
+            wr.flush().await
+        }
+        .await;
+        let reply = read_frame(&mut rd, loop_proto::DEFAULT_MAX_FRAME).await;
+        let frame = match (sent, reply) {
+            (_, Ok(f)) => f,
+            (Err(e), Err(_)) => return Err(e.into()),
+            (Ok(()), Err(e)) => return Err(e),
+        };
+        let welcome = match Response::decode(&frame)? {
+            Response::Welcome(w) => w,
+            Response::Error(e) => return Err(e.into()),
+            r => return Err(ClientError::Unexpected(format!("{r:?}"))),
+        };
         let max = welcome.max_frame;
         let pending = Arc::new(Pending::default());
         let (out, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();

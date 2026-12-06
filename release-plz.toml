@@ -1,0 +1,19 @@
+# release-plz opens the version + changelog PR; merging it tags v<version>,
+# which starts the dist release and docker workflows. Nothing goes to
+# crates.io yet (git_only): versions come from git tags.
+[workspace]
+git_only = true
+git_tag_enable = false
+git_release_enable = false
+changelog_update = false
+# cargo-semver-checks runs in CI against the last tag instead.
+semver_check = false
+
+# One version, one tag and one changelog for the whole workspace.
+[[package]]
+name = "loop-cli"
+git_tag_name = "v{{ version }}"
+git_tag_enable = true
+changelog_update = true
+changelog_path = "CHANGELOG.md"
+changelog_include = ["loop-core", "loop-proto", "loop-client", "loop-server"]

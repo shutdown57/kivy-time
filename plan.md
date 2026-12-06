@@ -1205,6 +1205,38 @@ loop set|append|get|history|del|cas|exists|at|range|next|keys|defer|watch|ack|na
 - the PKGBUILD builds in a clean chroot (`extra-x86_64-build`)
 - a release dry-run produces every artifact
 
+**Built in P15 (rev 3): operations, packaging, release, docs.**
+- **systemd** (P15a, `522d45f`): `loop.service` (DynamicUser, no capabilities, `@system-service` minus `@privileged @resources`) scores **1.1 OK** in `systemd-analyze security`. `loop-user.service` checked: `Type=notify` start, and `systemctl --user restart` keeps the data.
+  - No `loop.socket`: socket activation needs inherited fds, which means `unsafe`. The clients' retry and `Resume` cover the restart gap.
+  - `RestrictRealtime=yes` stays until `realtime_priority` is applied.
+- **Docker:**
+  - cargo-chef, a static musl build with mimalloc (new `mimalloc` feature on loop-cli), `distroless/static:nonroot`, the `/data` volume, an exec-form `HEALTHCHECK`. The image is 35 MB.
+  - Checked: healthy after 6 s; a write survives `docker restart`.
+  - Compose with Prometheus and Grafana: the target is up and the 8-panel "loop" dashboard loads.
+  - `docker.yml` builds amd64 and arm64 natively, by digest, checks the health check, and merges the tags on ghcr.io. Not run: it needs a tag push.
+- **Metrics:** per-shard `loop_shard_rev`, `loop_shard_durable_rev`, `loop_keys`, `loop_entries`, `loop_pending_entries` and `loop_events_retained`, sampled on each scrape.
+- **Packaging:**
+  - `packaging/arch/PKGBUILD` follows the Rust guidelines, plus `options=(!lto)`: makepkg's LTO turns aws-lc-sys's C into GCC LTO objects that rust-lld can't link. makepkg with `check()` passes locally.
+  - `packaging/nfpm.yaml`: the .deb and .rpm built via the `goreleaser/nfpm` image, with the binary, both units, 50 man pages, completions and licenses.
+  - Not done: the clean-chroot build (`extra-x86_64-build`), because devtools isn't installed here.
+- **Release:**
+  - `dist-workspace.toml`: gnu and musl × x86_64 and aarch64, sha256, `cargo-auditable`, CycloneDX SBOM, attestations. `release.yml` is generated (`dist generate`).
+  - Local dry run (host target): the tarball and checksums verify, and the binary has the auditable section. The SBOM tool works on its own (291 components), but dist's local global build didn't write the file; CI's global job is the real check.
+  - `release-plz.toml` is git-only (nothing on crates.io): one `v<version>` tag and one CHANGELOG for the workspace. The tag must start dist and docker, so the release job needs a `RELEASE_PLZ_TOKEN` secret.
+  - CI gained typos (with `_typos.toml`), cargo-shear (which removed unused `hyper` and `loop-proto` deps), cargo-semver-checks against the last `v*` tag (skips until one exists), llvm-cov, and a musl test job.
+  - Not done: reproducible-build flags (`--remap-path-prefix`, `SOURCE_DATE_EPOCH`). Add them via dist's build setup once releases are compared byte for byte.
+- **Docs:**
+  - README quickstart (every command run), CONTRIBUTING, SECURITY, CHANGELOG, and `docs/versioning.md` (crate, protocol 1, format 1, HTTP v1).
+  - `docs/operations.md`: systemd and Docker sections.
+  - The config reference (test-checked against defaults), man pages and completions already existed.
+- **Bugs found on the way:**
+  - **Every restart left one more preallocated WAL segment per shard** (64 MiB × 16): recovery resumed in the writer's empty spare and made another. Recovery now drops an all-zero trailing spare. Test: `restarts_do_not_pile_up_segments` (7 segments before the fix, 2 after).
+  - **A refused Unix peer could exit 0:** the server sends its error and closes; if the client's `Hello` write lost that race it got `EPIPE`, which the CLI treated as a closed stdout. The client now reads the server's error after a failed write, and the CLI's broken-pipe exit applies only to non-client errors. Found as a flaky e2e test under makepkg: 2 of 12 concurrent runs before the fix, 0 of 36 after.
+  - `examples/run.sh` runs its server with 2 shards and 1 MiB WAL segments: each run had put about 2 GB on tmpfs.
+  - The scheduler tests failed on a real disk (btrfs) and passed on tmpfs: every open zero-filled 64 MiB segments while timings were measured. They now use 1 MiB segments. `lateness_smoke` counts only events stored before they were due (under load the write itself made them late, by up to 1.7 s) and allows p99 < 50 ms (was 5 ms).
+  - More tests assumed tmpfs speed. Every test server (http, resp, webhooks, client, CLI e2e, subs) now uses 1 MiB WAL segments, and two tight margins were widened: a 30 ms → 300 ms ack wait in `ack_redeliver_dlq`, and the long-poll bound in `stream_cap_and_subscriptions` from 2 s of a 3 s wait to 5 s of 10 s. The suite now runs with `TMPDIR` on btrfs as well as on tmpfs.
+  - **Open for P16:** on btrfs with COW, fire lateness shows about 30 ms p99 spikes in roughly 1 run in 3. The shard's `pwrite` waits behind the flusher's fsync of the same segment. Measure it with NOCOW and on ext4/xfs, and consider writing to a segment the flusher isn't syncing.
+
 ### P16: Hardening, performance, v1.0
 - **Fuzzing:** targets frame, handshake, resp, wal, snapshot, cron, time_parse, http_json. Nightly `fuzz.yml` runs each for 10 minutes; the corpus is committed.
 - **Linearizability:** `tests/lin` records concurrent get/set/cas histories from the e2e harness and checks them with the stateright `LinearizabilityTester`.

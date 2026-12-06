@@ -8,8 +8,10 @@ edition = "2024"
 rust-version = "1.90"
 license = "MIT OR Apache-2.0"
 publish = false
+repository = "https://github.com/shutdown57/kv-time"
 
 [workspace.dependencies]
+mimalloc = { version = "0.1", default-features = false }
 io-uring = "0.7"
 quick_cache = "0.6"
 fjall = { version = "3.1", default-features = false, features = ["lz4"] }
@@ -48,7 +50,6 @@ metrics = "0.25"
 metrics-exporter-prometheus = { version = "0.19", default-features = false }
 tempfile = "3"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "http2", "json", "query", "tokio", "matched-path", "ws"] }
-hyper = { version = "1", features = ["http1", "http2", "server"] }
 hyper-util = { version = "0.1.21", features = ["http1", "http2", "server", "server-auto", "server-graceful", "service", "tokio"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 tower-service = "0.3"
@@ -72,3 +73,8 @@ semicolon_if_nothing_returned = "warn"
 redundant_closure_for_method_calls = "warn"
 cast_lossless = "warn"
 cast_possible_truncation = "warn"
+
+# Release artifacts (dist).
+[profile.dist]
+inherits = "release"
+lto = "thin"

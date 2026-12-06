@@ -5,9 +5,16 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+repository.workspace = true
+
+[package.metadata.dist]
+dist = true
 
 [features]
 io-uring = ["loop-server/io-uring"]
+# mimalloc as the global allocator (the musl static build uses it: musl's
+# malloc is slow under contention).
+mimalloc = ["dep:mimalloc"]
 
 [dependencies]
 anyhow.workspace = true
@@ -17,8 +24,8 @@ clap_mangen.workspace = true
 jiff.workspace = true
 loop-client.workspace = true
 loop-core.workspace = true
-loop-proto.workspace = true
 loop-server.workspace = true
+mimalloc = { workspace = true, optional = true }
 serde_json.workspace = true
 serde.workspace = true
 thiserror.workspace = true

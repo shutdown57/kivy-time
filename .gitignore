@@ -2,3 +2,5 @@
 **/*.rs.bk
 .remember/
 __pycache__/
+packaging/compose/loop.toml
+*.cdx.xml

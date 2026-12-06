@@ -37,6 +37,7 @@ async fn server_at(root: &std::path::Path, tweak: impl FnOnce(&mut Config)) -> S
     cfg.server.data_dir = Some(root.join("data"));
     cfg.unix.path = Some(root.join("loop.sock"));
     cfg.storage.shards = 2;
+    cfg.storage.wal_segment_bytes = 1 << 20; // no 64 MiB zero-fill per test
     tweak(&mut cfg);
     let c = cfg.clone();
     let db = Arc::new(

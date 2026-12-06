@@ -145,6 +145,35 @@ fn reopen_restores_state() {
 }
 
 #[test]
+fn restarts_do_not_pile_up_segments() {
+    let t = tempfile::tempdir().unwrap();
+    let ops = workload(50);
+    {
+        let (_dd, mut s, _) = open(t.path(), cfg()).unwrap();
+        write(&mut s, &ops, 10);
+    }
+    let after_first = segments(t.path()).len();
+    for _ in 0..5 {
+        let (_dd, s, r) = open(t.path(), cfg()).unwrap();
+        assert_eq!(state(&s), model(&ops));
+        assert_eq!(r.rev, 50);
+    }
+    assert!(
+        segments(t.path()).len() <= after_first,
+        "{} segments after 5 idle restarts, {after_first} before",
+        segments(t.path()).len()
+    );
+    // Writes after the restarts still land and replay.
+    {
+        let (_dd, mut s, _) = open(t.path(), cfg()).unwrap();
+        write(&mut s, &workload(80)[50..], 10);
+    }
+    let (_dd, s, r) = open(t.path(), cfg()).unwrap();
+    assert_eq!(r.rev, 80);
+    assert_eq!(state(&s), model(&workload(80)));
+}
+
+#[test]
 fn snapshot_plus_wal_and_retention() {
     let t = tempfile::tempdir().unwrap();
     let ops = workload(6000);

@@ -24,6 +24,8 @@ impl Server {
             "--set".into(),
             "storage.shards=2".into(),
             "--set".into(),
+            "storage.wal_segment_bytes=1048576".into(),
+            "--set".into(),
             "http.listen=\"\"".into(),
         ];
         // `LOOP_TEST_ENGINE=fjall` runs the suite on the fjall engine.
@@ -360,8 +362,8 @@ fn admin_tokens_completions_profiles() {
 #[test]
 fn refused_peer_exits_5() {
     let s = Server::start(&["unix.peer_uids=[4000000000]"]);
-    let (c, _, err) = s.run(&["health"]);
-    assert_eq!(c, 5, "{err}");
+    let (c, out, err) = s.run(&["health"]);
+    assert_eq!(c, 5, "stdout {out:?}, stderr {err:?}");
 }
 
 #[test]

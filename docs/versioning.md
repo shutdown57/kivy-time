@@ -1,0 +1,14 @@
+# Versions
+
+Four versions move independently. Each changes only when its own contract
+changes.
+
+| What | Current | Where | Compatibility |
+|---|---|---|---|
+| Crates (`loop-core`, `loop-client`, ...) | `0.0.0` | `Cargo.toml` | SemVer. `cargo-semver-checks` guards `loop-core` and `loop-client` in release PRs. |
+| Socket protocol | 1 | `Hello`/`Welcome` ([protocol.md](protocol.md)) | Clients send a version range; the server picks one. New messages and fields come with feature bits, not a version bump. |
+| On-disk format | 1 | `MANIFEST` `format_version`, `BACKUP.json` | A build reads every older format and refuses newer ones. `tests/fixtures/v1` is a data dir every build must open. |
+| HTTP API | v1 | the `/v1/` path prefix, `openapi.json` | Additions only within v1. A breaking change becomes `/v2/`, with `/v1/` kept alongside. |
+
+`loop --version` and `Welcome.server_version` give the crate version; the
+others are fixed per release and listed in its changelog entry.
