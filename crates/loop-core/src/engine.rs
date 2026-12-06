@@ -44,6 +44,12 @@ impl Default for Limits {
 }
 
 impl Limits {
+    pub(crate) const UNLIMITED: Self = Self {
+        key_max_bytes: usize::MAX,
+        value_max_bytes: usize::MAX,
+        txn_max_ops: usize::MAX,
+    };
+
     fn check_key(&self, key: &str) -> Result<(), Error> {
         if key.is_empty() {
             return Err(Error::InvalidArgument("empty key".into()));
@@ -284,6 +290,42 @@ impl Snapshot {
         Page::from_extra(items, limit, Key::clone)
     }
 
+    /// `(rev, next key id, every key)` for writing a snapshot file.
+    pub(crate) fn parts(&self) -> (u64, KeyId, impl Iterator<Item = (&Key, &KeyEntry)>) {
+        (
+            self.rev,
+            self.next_id,
+            self.keys.iter().map(|(k, v)| (k, &**v)),
+        )
+    }
+
+    /// Rebuilds a snapshot (all indexes) from a snapshot file's contents.
+    pub(crate) fn from_parts(
+        rev: u64,
+        next_id: KeyId,
+        entries: Vec<(Key, KeyEntry)>,
+    ) -> Result<Self, String> {
+        let mut s = Self {
+            rev,
+            next_id,
+            ..Self::default()
+        };
+        for (k, ke) in entries {
+            if ke.id >= next_id || s.ids.insert(ke.id, k.clone()).is_some() {
+                return Err(format!("key {k:?}: bad or duplicate id {}", ke.id));
+            }
+            for e in ke.iter() {
+                s.idx.add(ke.id, e);
+            }
+            s.order.insert(k.clone());
+            if s.keys.insert(k.clone(), Arc::new(ke)).is_some() {
+                return Err(format!("duplicate key {k:?}"));
+            }
+        }
+        s.check_invariants()?;
+        Ok(s)
+    }
+
     fn resolve(&self, (time, id, seq): TimeCursor) -> Option<(Key, Entry)> {
         let key = self.ids.get(&id)?;
         let e = self.keys.get(key)?.entry(time, seq)?;
@@ -432,8 +474,65 @@ impl MemoryEngine {
             results.push(r);
         }
         if self.snap.rev != before {
-            self.published.store(Arc::new(self.snap.clone()));
+            self.publish();
         }
+    }
+
+    /// Like `apply`, but also encodes every op that changed state as a WAL
+    /// frame, and does not publish: the caller writes the frames first.
+    pub(crate) fn apply_logged(
+        &mut self,
+        ops: &mut Vec<Op>,
+        now: Nanos,
+        results: &mut Vec<Result<OpResult, Error>>,
+        enc: &mut crate::wal::FrameEncoder,
+    ) {
+        for op in ops.drain(..) {
+            let rev = self.snap.rev + 1;
+            let mark = enc.begin(&op, rev, now);
+            let r = self.apply_one(op, now);
+            if self.snap.rev == rev {
+                enc.commit(mark, rev);
+            } else {
+                enc.rollback(mark);
+            }
+            results.push(r);
+        }
+    }
+
+    /// Makes the writer's state visible to readers.
+    pub(crate) fn publish(&self) {
+        self.published.store(Arc::new(self.snap.clone()));
+    }
+
+    /// Puts back an unpublished earlier state (a failed WAL write).
+    pub(crate) fn restore(&mut self, s: Snapshot) {
+        self.snap = s;
+    }
+
+    /// Re-applies a logged op during recovery, without limits (they may have
+    /// been lowered since), and returns the rev it produced. Not published.
+    pub(crate) fn replay(&mut self, op: Op, ts: Nanos) -> Result<u64, Error> {
+        let limits = std::mem::replace(&mut self.limits, Limits::UNLIMITED);
+        let r = self.apply_one(op, ts);
+        self.limits = limits;
+        r.map(|_| self.snap.rev)
+    }
+
+    /// Recovery with `SkipCorrupted`: jump over missing revisions.
+    pub(crate) fn set_rev(&mut self, rev: u64) {
+        self.snap.rev = rev;
+    }
+
+    /// Starts from a recovered state and publishes it.
+    pub(crate) fn from_snapshot(snap: Snapshot, limits: Limits) -> Self {
+        let e = Self {
+            published: Arc::new(ArcSwap::from_pointee(snap.clone())),
+            snap,
+            limits,
+        };
+        e.publish();
+        e
     }
 
     fn apply_one(&mut self, op: Op, now: Nanos) -> Result<OpResult, Error> {

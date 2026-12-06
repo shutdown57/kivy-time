@@ -54,3 +54,15 @@ This is with single keys, `Pending` entries, `Int` values and 12-byte keys. The 
 - Store `created`/`updated` as deltas.
 - Intern short keys inline.
 - Drop `ids` by resolving key IDs through a vector.
+
+## P4: recovery
+
+`cargo test --release -p loop-core --test store recovery_speed -- --ignored --nocapture`
+
+| Records replayed | Keys | Time | Rate |
+|---|---|---|---|
+| 1M (`Set`, no snapshot) | 100K | 375 ms | 2.66M records/s |
+
+Target: ≥ 1M records/s. Replay applies into the writer's private state with
+no publishing in between, so every update edits in place (no copy-on-write).
+The whole WAL is read into memory one segment at a time (64 MiB each).

@@ -109,3 +109,44 @@ fn time_errors_exit_2() {
         "clap usage errors are 2 too"
     );
 }
+
+#[test]
+fn admin_verify() {
+    use std::sync::Arc;
+
+    use loop_core::time::Nanos;
+    use loop_core::{DataDir, Op, Store, StoreConfig, Value};
+
+    let d = tempfile::tempdir().unwrap();
+    let cfg = StoreConfig {
+        segment_bytes: 16 << 10,
+        ..StoreConfig::default()
+    };
+    {
+        let dd = DataDir::open(d.path(), 1).unwrap();
+        let (mut s, _) = Store::open(&dd, 0, cfg).unwrap();
+        let mut ops: Vec<Op> = (0..2000)
+            .map(|i| Op::Set {
+                key: Arc::from(format!("k{i}")),
+                time: Nanos(i),
+                value: Value::Int(i),
+                fire: false,
+                mode: None,
+            })
+            .collect();
+        let rev = s.apply(&mut ops, Nanos(1), &mut Vec::new());
+        s.durability().wait(rev).unwrap();
+    }
+    let dir = d.path().to_str().unwrap();
+    let out = ok(&["admin", "verify", "--data-dir", dir]);
+    assert!(out.contains("2000 records, last rev 2000"), "{out}");
+
+    // Corrupt a record in the first segment: valid ones follow.
+    let seg = d.path().join("shard-0/wal/00000000000000000001.log");
+    let mut b = std::fs::read(&seg).unwrap();
+    b[32 + 30] ^= 0xff;
+    std::fs::write(&seg, b).unwrap();
+    let o = run(&["admin", "verify", "--data-dir", dir], &[]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stdout).contains("ERROR shard 0: segment 1 offset 32"));
+}

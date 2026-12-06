@@ -12,6 +12,9 @@ pub enum Error {
     Unprocessable(String),
     #[error("too large: {0}")]
     TooLarge(String),
+    /// Storage failed or the shard is stopped; reads may still work.
+    #[error("unavailable: {0}")]
+    Unavailable(String),
 }
 
 impl Error {
@@ -24,6 +27,7 @@ impl Error {
             Self::InvalidArgument(_) => "INVALID_ARGUMENT",
             Self::Unprocessable(_) => "UNPROCESSABLE",
             Self::TooLarge(_) => "TOO_LARGE",
+            Self::Unavailable(_) => "UNAVAILABLE",
         }
     }
 }

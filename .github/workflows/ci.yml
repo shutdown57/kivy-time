@@ -17,6 +17,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy -p loop-core --all-targets --features failpoints -- -D warnings
 
   test:
     strategy:
@@ -30,6 +31,7 @@ jobs:
       - uses: taiki-e/install-action@nextest
       - run: cargo nextest run --workspace --no-tests=pass
       - run: cargo test --workspace --doc
+      - run: cargo test -p loop-core --features failpoints --test store_failpoints
 
   msrv:
     runs-on: ubuntu-24.04

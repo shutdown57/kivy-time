@@ -462,6 +462,24 @@ Rules around the write path:
 - optional root-only test with `dm-log-writes` on a loop device, replaying every crash point
 - recovery ≥ 1M records/s
 
+**Built in P4 (rev 3), and how it differs from the text above:**
+- Files: `wal.rs` (segments, frames, flusher), `snapshot.rs`, `manifest.rs`, `fsutil.rs`, `codec.rs` (op and key-entry encoding), `store.rs` (one durable shard: open/recover, apply, snapshots, retention, `verify`).
+- **Order is apply → `write()` → publish**, not publish → write. A failed `write()` restores the O(1) pre-batch snapshot, so readers never see a write that isn't in the log. Instead of `ftruncate`, the failed range is overwritten with zeros (segments are zero-filled, so it just becomes free space again).
+- **The old segment is fdatasynced at rotation**, so a torn tail can only be in the last segment that holds data.
+- Frame CRC is CRC32C over `salt‖len‖rest`. The salt is random per segment and lives in the segment header, not in each frame. Only state-changing ops are logged, one frame per op (a txn is one frame), with the batch's timestamp, so replay is deterministic. `next_id` is saved in snapshots.
+- Segments are zero-filled by a one-shot background thread that is joined at rotation. No recycling, so there is no "stale frame in a recycled segment" test; the salt check covers stale bytes anyway.
+- The writer thread is still called directly (`Store::apply`). Feeding it from a tokio mpsc moves to P5, together with the server wiring of `[storage]`/`[durability]` config and the `--wal-recovery` flag (`RecoveryMode` exists in core).
+- `Durability::wait` blocks; the async bridge comes with P5. `sync` currently behaves like `group`.
+- The torn tail is zeroed in place after it is copied to `quarantine/`, rather than truncated, since files are preallocated. `point-in-time` and `skip-corrupted` write a snapshot right after recovery, so bad records are never read again.
+- `fdatasync` failure stops the shard (all writes `UNAVAILABLE`, waiters fail). Exiting with a distinct code is the server's job (P5/P8).
+- `sync_file_range` is not used for snapshots. `loop admin flush` moves to P8 (it needs a running server); `loop admin verify` is done.
+- Replay is sequential per shard (parallel across shards comes with P5) and runs at 2.66M records/s (docs/benchmarks.md).
+- Tests:
+  - SIGKILL: the test binary re-runs itself as the writer; 200 runs per mode passed (`LOOP_CRASH_RUNS=200`), CI runs 40
+  - failpoints: write ENOSPC, fsync EIO after a success, snapshot rename, dir fsync, WAL unlink
+  - corruption: torn tail, middle bit flip in all three modes, a bad newest snapshot
+- **Not done: LazyFS power-loss tests**, because LazyFS isn't installed here. `dm-log-writes` was not attempted (optional, needs root).
+
 ### P5: Sharding and parallel writes (`router.rs`, `shard.rs`)
 **Shards:**
 - `N` shards (default = CPU cores, saved in MANIFEST), routed with the frozen hash and hash-tag rule
@@ -1012,4 +1030,4 @@ Severity: C = critical, I = important. Each line lists the change and the findin
 - I: no direct tokio-tungstenite dependency (version clash with axum); single rustls crypto provider
 - I: cargo-audit dropped (deny covers it); nextest + doctests; cargo-shear; typos; gungraun for CI benches
 
-**Still to verify during implementation:** the final adopted BIPM CGPM-2026 Resolution 5 text (press coverage and the draft confirmed it in P2; re-check before v1.0); multi-shard write throughput vs the 2–5M/s target (P5; P3 measured 329K/s per writer at shard size); fjall `KvSeparationOptions` behaviour under our workload (P12).
+**Still to verify during implementation:** the final adopted BIPM CGPM-2026 Resolution 5 text (press coverage and the draft confirmed it in P2; re-check before v1.0); multi-shard write throughput vs the 2–5M/s target (P5; P3 measured 329K/s per writer at shard size); fjall `KvSeparationOptions` behaviour under our workload (P12); WAL power-loss behaviour under LazyFS (P4 left it untested: LazyFS is not installed).

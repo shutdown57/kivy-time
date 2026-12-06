@@ -11,13 +11,24 @@ workspace = true
 
 [dependencies]
 arc-swap.workspace = true
+crc32c.workspace = true
+fail.workspace = true
+rustix.workspace = true
+serde.workspace = true
+xxhash-rust.workspace = true
 foldhash.workspace = true
 imbl.workspace = true
 serde_json.workspace = true
 jiff.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
+
+[features]
+# Enables `fail` failpoints in the WAL/snapshot I/O paths (tests only).
+failpoints = ["fail/failpoints"]
 
 [dev-dependencies]
+tempfile.workspace = true
 criterion.workspace = true
 proptest.workspace = true
 

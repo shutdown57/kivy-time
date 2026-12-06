@@ -27,6 +27,24 @@ enum Cmd {
         #[command(subcommand)]
         cmd: TimeCmd,
     },
+    /// Offline maintenance of a data directory (the server must be stopped).
+    Admin {
+        #[command(subcommand)]
+        cmd: AdminCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum AdminCmd {
+    /// Check snapshots and WAL checksums without changing anything.
+    /// Exit code 1 when an error is found.
+    Verify {
+        /// Data directory. Default: storage.data_dir from the config.
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        #[command(flatten)]
+        src: SourceArgs,
+    },
 }
 
 #[derive(Subcommand)]
@@ -111,6 +129,30 @@ fn run(cli: Cli, env: &Env) -> anyhow::Result<()> {
     match cli.cmd {
         Cmd::Config { cmd } => config(cmd, env),
         Cmd::Time { cmd } => time_cmd(cmd),
+        Cmd::Admin {
+            cmd: AdminCmd::Verify { data_dir, src },
+        } => {
+            let dir = match data_dir {
+                Some(d) => d,
+                None => Config::load(&Sources {
+                    config_file: src.config.as_deref(),
+                    env,
+                    overrides: &src.set,
+                    skip_system_files: false,
+                })?
+                .data_dir()
+                .to_owned(),
+            };
+            let lines = loop_core::verify_dir(&dir)?;
+            for l in &lines {
+                println!("{l}");
+            }
+            if lines.iter().any(|l| l.starts_with("ERROR")) {
+                anyhow::bail!("{}: corruption found", dir.display());
+            }
+            println!("{}: ok", dir.display());
+            Ok(())
+        }
     }
 }
 

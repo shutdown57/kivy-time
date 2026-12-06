@@ -1,0 +1,532 @@
+//! Little-endian binary encoding for ops (WAL) and key entries (snapshots).
+//! Part of the on-disk format: change it only together with `FORMAT_VERSION`.
+
+use std::sync::Arc;
+
+use imbl::OrdMap;
+use serde_json::value::RawValue;
+
+use crate::entry::{Check, Cond, Entries, Entry, EntryState, Key, KeyEntry, Mode, Op};
+use crate::time::Nanos;
+use crate::value::Value;
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[error("decode error at byte {pos}: {what}")]
+pub struct DecodeError {
+    pub pos: usize,
+    pub what: &'static str,
+}
+
+pub(crate) mod tag {
+    pub const SET: u8 = 1;
+    pub const APPEND: u8 = 2;
+    pub const DEL: u8 = 3;
+    pub const DEL_ENTRY: u8 = 4;
+    pub const TXN: u8 = 5;
+    pub const SWEEP: u8 = 6;
+}
+
+// ---------- encoding ----------
+
+pub(crate) fn put_u8(b: &mut Vec<u8>, v: u8) {
+    b.push(v);
+}
+pub(crate) fn put_u16(b: &mut Vec<u8>, v: u16) {
+    b.extend_from_slice(&v.to_le_bytes());
+}
+pub(crate) fn put_u32(b: &mut Vec<u8>, v: u32) {
+    b.extend_from_slice(&v.to_le_bytes());
+}
+pub(crate) fn put_u64(b: &mut Vec<u8>, v: u64) {
+    b.extend_from_slice(&v.to_le_bytes());
+}
+pub(crate) fn put_i64(b: &mut Vec<u8>, v: i64) {
+    b.extend_from_slice(&v.to_le_bytes());
+}
+
+/// Lengths are u32; inputs are bounded by `Limits` long before 4 GiB.
+fn put_bytes(b: &mut Vec<u8>, v: &[u8]) {
+    put_u32(b, u32::try_from(v.len()).expect("field under 4 GiB"));
+    b.extend_from_slice(v);
+}
+
+fn put_opt_u64(b: &mut Vec<u8>, v: Option<u64>) {
+    match v {
+        None => put_u8(b, 0),
+        Some(x) => {
+            put_u8(b, 1);
+            put_u64(b, x);
+        }
+    }
+}
+
+fn put_opt_i64(b: &mut Vec<u8>, v: Option<i64>) {
+    put_opt_u64(b, v.map(i64::cast_unsigned));
+}
+
+pub(crate) fn put_value(b: &mut Vec<u8>, v: &Value) {
+    match v {
+        Value::None => put_u8(b, 0),
+        Value::Str(s) => {
+            put_u8(b, 1);
+            put_bytes(b, s.as_bytes());
+        }
+        Value::Int(i) => {
+            put_u8(b, 2);
+            put_i64(b, *i);
+        }
+        Value::Float(f) => {
+            put_u8(b, 3);
+            put_u64(b, f.to_bits());
+        }
+        Value::Bool(x) => {
+            put_u8(b, 4);
+            put_u8(b, u8::from(*x));
+        }
+        Value::Json(j) => {
+            put_u8(b, 5);
+            put_bytes(b, j.get().as_bytes());
+        }
+        Value::Bytes(x) => {
+            put_u8(b, 6);
+            put_bytes(b, x);
+        }
+    }
+}
+
+fn put_mode(b: &mut Vec<u8>, m: Mode) {
+    match m {
+        Mode::Single => put_u8(b, 1),
+        Mode::History {
+            max_entries,
+            max_age_ns,
+        } => {
+            put_u8(b, 2);
+            put_opt_u64(b, max_entries);
+            put_opt_i64(b, max_age_ns);
+        }
+    }
+}
+
+/// The op's tag (stored in the frame header).
+pub(crate) fn op_tag(op: &Op) -> u8 {
+    match op {
+        Op::Set { .. } => tag::SET,
+        Op::Append { .. } => tag::APPEND,
+        Op::Del { .. } => tag::DEL,
+        Op::DelEntry { .. } => tag::DEL_ENTRY,
+        Op::Txn { .. } => tag::TXN,
+        Op::RetentionSweep => tag::SWEEP,
+    }
+}
+
+/// Encodes the op body (without its tag).
+pub(crate) fn put_op_body(b: &mut Vec<u8>, op: &Op) {
+    match op {
+        Op::Set {
+            key,
+            time,
+            value,
+            fire,
+            mode,
+        } => {
+            put_bytes(b, key.as_bytes());
+            put_i64(b, time.0);
+            put_value(b, value);
+            put_u8(b, u8::from(*fire));
+            match mode {
+                None => put_u8(b, 0),
+                Some(m) => put_mode(b, *m),
+            }
+        }
+        Op::Append {
+            key,
+            time,
+            value,
+            fire,
+        } => {
+            put_bytes(b, key.as_bytes());
+            put_i64(b, time.0);
+            put_value(b, value);
+            put_u8(b, u8::from(*fire));
+        }
+        Op::Del { key } => put_bytes(b, key.as_bytes()),
+        Op::DelEntry { key, time, seq } => {
+            put_bytes(b, key.as_bytes());
+            put_i64(b, time.0);
+            put_u32(b, *seq);
+        }
+        Op::Txn { conds, ops } => {
+            put_u32(b, u32::try_from(conds.len()).expect("txn size is limited"));
+            for c in conds {
+                put_bytes(b, c.key.as_bytes());
+                match &c.check {
+                    Check::ModRev(r) => {
+                        put_u8(b, 1);
+                        put_u64(b, *r);
+                    }
+                    Check::Value(v) => {
+                        put_u8(b, 2);
+                        put_value(b, v);
+                    }
+                }
+            }
+            put_u32(b, u32::try_from(ops.len()).expect("txn size is limited"));
+            for o in ops {
+                put_u8(b, op_tag(o));
+                put_op_body(b, o);
+            }
+        }
+        Op::RetentionSweep => {}
+    }
+}
+
+pub(crate) fn put_key_entry(b: &mut Vec<u8>, key: &str, ke: &KeyEntry) {
+    put_bytes(b, key.as_bytes());
+    put_u64(b, ke.id);
+    put_mode(b, ke.mode);
+    put_u32(b, ke.next_seq);
+    put_u64(b, ke.create_rev);
+    put_u64(b, ke.mod_rev);
+    put_u64(b, ke.version);
+    put_i64(b, ke.created.0);
+    put_i64(b, ke.updated.0);
+    put_u32(
+        b,
+        u32::try_from(ke.len()).expect("entries per key fit u32 (seq is u32)"),
+    );
+    for e in ke.iter() {
+        put_i64(b, e.time.0);
+        put_u32(b, e.seq);
+        put_u8(
+            b,
+            match e.state {
+                EntryState::Pending => 0,
+                EntryState::Fired => 1,
+                EntryState::Silent => 2,
+            },
+        );
+        put_value(b, &e.value);
+    }
+}
+
+// ---------- decoding ----------
+
+pub(crate) struct Dec<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Dec<'a> {
+    pub(crate) fn new(buf: &'a [u8]) -> Self {
+        Self { buf, pos: 0 }
+    }
+
+    fn err<T>(&self, what: &'static str) -> Result<T, DecodeError> {
+        Err(DecodeError {
+            pos: self.pos,
+            what,
+        })
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pos == self.buf.len()
+    }
+
+    fn take(&mut self, n: usize) -> Result<&'a [u8], DecodeError> {
+        if self.buf.len() - self.pos < n {
+            return self.err("truncated");
+        }
+        let s = &self.buf[self.pos..self.pos + n];
+        self.pos += n;
+        Ok(s)
+    }
+
+    pub(crate) fn u8(&mut self) -> Result<u8, DecodeError> {
+        Ok(self.take(1)?[0])
+    }
+    pub(crate) fn u32(&mut self) -> Result<u32, DecodeError> {
+        Ok(u32::from_le_bytes(
+            self.take(4)?.try_into().expect("4 bytes"),
+        ))
+    }
+    pub(crate) fn u64(&mut self) -> Result<u64, DecodeError> {
+        Ok(u64::from_le_bytes(
+            self.take(8)?.try_into().expect("8 bytes"),
+        ))
+    }
+    pub(crate) fn i64(&mut self) -> Result<i64, DecodeError> {
+        Ok(i64::from_le_bytes(
+            self.take(8)?.try_into().expect("8 bytes"),
+        ))
+    }
+
+    fn bool(&mut self) -> Result<bool, DecodeError> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => self.err("bad bool"),
+        }
+    }
+
+    fn bytes(&mut self) -> Result<&'a [u8], DecodeError> {
+        let n = self.u32()? as usize;
+        self.take(n)
+    }
+
+    fn str(&mut self) -> Result<&'a str, DecodeError> {
+        let b = self.bytes()?;
+        std::str::from_utf8(b).or_else(|_| self.err("invalid UTF-8"))
+    }
+
+    fn key(&mut self) -> Result<Key, DecodeError> {
+        Ok(Arc::from(self.str()?))
+    }
+
+    fn opt_u64(&mut self) -> Result<Option<u64>, DecodeError> {
+        match self.u8()? {
+            0 => Ok(None),
+            1 => Ok(Some(self.u64()?)),
+            _ => self.err("bad option tag"),
+        }
+    }
+
+    fn opt_i64(&mut self) -> Result<Option<i64>, DecodeError> {
+        Ok(self.opt_u64()?.map(u64::cast_signed))
+    }
+
+    pub(crate) fn value(&mut self) -> Result<Value, DecodeError> {
+        Ok(match self.u8()? {
+            0 => Value::None,
+            1 => Value::Str(Arc::from(self.str()?)),
+            2 => Value::Int(self.i64()?),
+            3 => {
+                let f = f64::from_bits(self.u64()?);
+                if !f.is_finite() {
+                    return self.err("non-finite float");
+                }
+                Value::Float(f)
+            }
+            4 => Value::Bool(self.bool()?),
+            5 => {
+                let s = self.str()?;
+                let raw =
+                    RawValue::from_string(s.to_owned()).or_else(|_| self.err("invalid JSON"))?;
+                Value::Json(Arc::from(raw))
+            }
+            6 => Value::Bytes(Arc::from(self.bytes()?)),
+            _ => return self.err("bad value tag"),
+        })
+    }
+
+    fn mode_tag(&mut self, t: u8) -> Result<Mode, DecodeError> {
+        match t {
+            1 => Ok(Mode::Single),
+            2 => Ok(Mode::History {
+                max_entries: self.opt_u64()?,
+                max_age_ns: self.opt_i64()?,
+            }),
+            _ => self.err("bad mode tag"),
+        }
+    }
+
+    pub(crate) fn op_body(&mut self, t: u8) -> Result<Op, DecodeError> {
+        Ok(match t {
+            tag::SET => {
+                let key = self.key()?;
+                let time = Nanos(self.i64()?);
+                let value = self.value()?;
+                let fire = self.bool()?;
+                let mode = match self.u8()? {
+                    0 => None,
+                    m => Some(self.mode_tag(m)?),
+                };
+                Op::Set {
+                    key,
+                    time,
+                    value,
+                    fire,
+                    mode,
+                }
+            }
+            tag::APPEND => Op::Append {
+                key: self.key()?,
+                time: Nanos(self.i64()?),
+                value: self.value()?,
+                fire: self.bool()?,
+            },
+            tag::DEL => Op::Del { key: self.key()? },
+            tag::DEL_ENTRY => Op::DelEntry {
+                key: self.key()?,
+                time: Nanos(self.i64()?),
+                seq: self.u32()?,
+            },
+            tag::TXN => {
+                let n = self.u32()? as usize;
+                let mut conds = Vec::with_capacity(n.min(1024));
+                for _ in 0..n {
+                    let key = self.key()?;
+                    let check = match self.u8()? {
+                        1 => Check::ModRev(self.u64()?),
+                        2 => Check::Value(self.value()?),
+                        _ => return self.err("bad check tag"),
+                    };
+                    conds.push(Cond { key, check });
+                }
+                let n = self.u32()? as usize;
+                let mut ops = Vec::with_capacity(n.min(1024));
+                for _ in 0..n {
+                    let t = self.u8()?;
+                    if t == tag::TXN || t == tag::SWEEP {
+                        return self.err("nested txn/sweep");
+                    }
+                    ops.push(self.op_body(t)?);
+                }
+                Op::Txn { conds, ops }
+            }
+            tag::SWEEP => Op::RetentionSweep,
+            _ => return self.err("bad op tag"),
+        })
+    }
+
+    pub(crate) fn key_entry(&mut self) -> Result<(Key, KeyEntry), DecodeError> {
+        let key = self.key()?;
+        let id = self.u64()?;
+        let mt = self.u8()?;
+        let mode = self.mode_tag(mt)?;
+        let next_seq = self.u32()?;
+        let (create_rev, mod_rev, version) = (self.u64()?, self.u64()?, self.u64()?);
+        let (created, updated) = (Nanos(self.i64()?), Nanos(self.i64()?));
+        let n = self.u32()?;
+        if n == 0 {
+            return self.err("key with no entries");
+        }
+        let mut list = Vec::with_capacity(n.min(1 << 16) as usize);
+        for _ in 0..n {
+            let time = Nanos(self.i64()?);
+            let seq = self.u32()?;
+            let state = match self.u8()? {
+                0 => EntryState::Pending,
+                1 => EntryState::Fired,
+                2 => EntryState::Silent,
+                _ => return self.err("bad entry state"),
+            };
+            list.push(Entry {
+                time,
+                seq,
+                value: self.value()?,
+                state,
+            });
+        }
+        let entries = match mode {
+            Mode::Single if n == 1 => Entries::Single(list.pop().expect("n == 1")),
+            Mode::Single => return self.err("single key with several entries"),
+            Mode::History { .. } => Entries::History(
+                list.into_iter()
+                    .map(|e| ((e.time, e.seq), e))
+                    .collect::<OrdMap<_, _>>(),
+            ),
+        };
+        Ok((
+            key,
+            KeyEntry {
+                id,
+                mode,
+                entries,
+                next_seq,
+                create_rev,
+                mod_rev,
+                version,
+                created,
+                updated,
+            },
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn roundtrip(op: &Op) -> Op {
+        let mut b = Vec::new();
+        put_op_body(&mut b, op);
+        let mut d = Dec::new(&b);
+        let got = d.op_body(op_tag(op)).unwrap();
+        assert!(d.is_empty());
+        got
+    }
+
+    #[test]
+    fn ops_roundtrip() {
+        let k: Key = Arc::from("k");
+        let ops = [
+            Op::Set {
+                key: k.clone(),
+                time: Nanos(-5),
+                value: Value::json(r#"{"a":[1,2]}"#).unwrap(),
+                fire: true,
+                mode: Some(Mode::History {
+                    max_entries: Some(3),
+                    max_age_ns: Some(-1),
+                }),
+            },
+            Op::Append {
+                key: k.clone(),
+                time: Nanos(1),
+                value: Value::Bytes(Arc::from(&b"\0\xff"[..])),
+                fire: false,
+            },
+            Op::Del { key: k.clone() },
+            Op::DelEntry {
+                key: k.clone(),
+                time: Nanos(i64::MIN),
+                seq: u32::MAX,
+            },
+            Op::Txn {
+                conds: vec![
+                    Cond {
+                        key: k.clone(),
+                        check: Check::ModRev(7),
+                    },
+                    Cond {
+                        key: k.clone(),
+                        check: Check::Value(Value::Float(1.5)),
+                    },
+                ],
+                ops: vec![Op::Set {
+                    key: k,
+                    time: Nanos(0),
+                    value: Value::Bool(true),
+                    fire: false,
+                    mode: None,
+                }],
+            },
+            Op::RetentionSweep,
+        ];
+        for op in &ops {
+            assert_eq!(&roundtrip(op), op);
+        }
+    }
+
+    #[test]
+    fn truncated_input_is_an_error_not_a_panic() {
+        let mut b = Vec::new();
+        put_op_body(
+            &mut b,
+            &Op::Set {
+                key: Arc::from("key"),
+                time: Nanos(1),
+                value: Value::str("v"),
+                fire: false,
+                mode: None,
+            },
+        );
+        for cut in 0..b.len() {
+            assert!(
+                Dec::new(&b[..cut]).op_body(tag::SET).is_err(),
+                "cut at {cut}"
+            );
+        }
+    }
+}
