@@ -1046,6 +1046,18 @@ loop set|append|get|history|del|cas|exists|at|range|next|keys|defer|watch|ack|na
   - each job makes a new segment (no appending);
   - backups will need to pin `.segs` (P13).
 
+**Built in P12c (rev 3): io_uring WAL I/O** (`loop-core/src/uring.rs`, feature `io-uring`, config `storage.io_uring`).
+- **Scope:** the WAL's `pwrite` and `fdatasync` go through a per-thread ring (writer and flusher each have one).
+- **Fallback:** on any setup failure (EPERM/ENOSYS: sysctl, Docker seccomp, systemd `SystemCallFilter`), or ENOSYS/EINVAL from an op, it warns once and uses std I/O for the rest of the process. Covered by failpoint `uring-setup` in `tests/uring.rs`.
+- **Unsafe:** limited to that module (`#![allow(unsafe_code)]`, one `push` with a SAFETY note).
+- **Not done:** registered buffers and linked write+fdatasync. Writes and syncs are on different threads and each op waits for its completion, so neither would save anything.
+- **Benchmark** (SATA SSD, btrfs, docs/benchmarks.md): group 31k ops/s for both; async 0.95–0.99M for std vs 0.93–0.96M for io_uring. **No win, so std stays the default build and `io_uring = false`.**
+- **Tests and CI:**
+  - crash test `uring-group` mode (feature-gated) passes;
+  - CI clippy-checks the feature and runs the uring and crash tests with it;
+  - CI also runs the db, subs, scheduler and CLI e2e suites with `LOOP_TEST_ENGINE=fjall`.
+- **Still open from P12's done-when:** LazyFS power-loss tests for each engine. LazyFS is not installed; same gap as P4.
+
 ### P13: Backup, restore, export/import, migration (`backup.rs`, `admin.rs`)
 **Backup:**
 - `loop admin backup <dir>` runs while the server is live (also via HTTP)

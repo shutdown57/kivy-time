@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 fjall.workspace = true
 quick_cache.workspace = true
+io-uring = { workspace = true, optional = true }
 arc-swap.workspace = true
 crc32c.workspace = true
 fail.workspace = true
@@ -29,6 +30,8 @@ tokio = { workspace = true, features = ["sync"] }
 [features]
 # Enables `fail` failpoints in the WAL/snapshot I/O paths (tests only).
 failpoints = ["fail/failpoints"]
+# WAL writes and fdatasync through io_uring (`storage.io_uring`).
+io-uring = ["dep:io-uring"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

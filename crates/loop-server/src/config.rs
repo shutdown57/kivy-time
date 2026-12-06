@@ -339,6 +339,9 @@ pub struct Storage {
     pub snapshot_wal_bytes: u64,
     pub snapshots_keep: u32,
     pub vlog_threshold_bytes: u64,
+    /// WAL writes and syncs through io_uring (needs the `io-uring` build
+    /// feature; falls back to std I/O when the kernel refuses).
+    pub io_uring: bool,
 }
 
 impl Default for Storage {
@@ -351,6 +354,7 @@ impl Default for Storage {
             snapshot_wal_bytes: 256 << 20,
             snapshots_keep: 2,
             vlog_threshold_bytes: 4096,
+            io_uring: false,
         }
     }
 }

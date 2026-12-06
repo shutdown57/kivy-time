@@ -76,6 +76,8 @@ pub struct StoreConfig {
     /// Memory engine: entry values this large or larger move to the value
     /// log when a snapshot is written. `usize::MAX`: never.
     pub vlog_threshold: usize,
+    /// WAL writes and syncs through io_uring (process-wide; feature `io-uring`).
+    pub io_uring: bool,
 }
 
 impl Default for StoreConfig {
@@ -93,6 +95,7 @@ impl Default for StoreConfig {
             recovery: RecoveryMode::default(),
             engine: Engine::default(),
             vlog_threshold: usize::MAX,
+            io_uring: false,
         }
     }
 }
@@ -242,6 +245,7 @@ impl Store {
             }
         }
 
+        wal::use_io_uring(cfg.io_uring);
         let vlog = Vlog::open(&dir.join("vlog")).map_err(io_err("opening the value log"))?;
         let mut report = RecoveryReport::default();
         let mut snap = Snapshot::default();

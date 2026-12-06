@@ -18,6 +18,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo clippy -p loop-core --all-targets --features failpoints -- -D warnings
+      - run: cargo clippy -p loop-core --all-targets --features io-uring,failpoints -- -D warnings
 
   test:
     strategy:
@@ -32,6 +33,15 @@ jobs:
       - run: cargo nextest run --workspace --no-tests=pass
       - run: cargo test --workspace --doc
       - run: cargo test -p loop-core --features failpoints --test store_failpoints
+      # io_uring path (falls back to std I/O where the runner refuses io_uring).
+      - run: cargo test -p loop-core --features io-uring,failpoints --test uring --test crash --lib
+      # The Db-level suites again on the fjall engine.
+      - run: cargo test -p loop-core --test db --test subs --test scheduler
+        env:
+          LOOP_TEST_ENGINE: fjall
+      - run: cargo test -p loop-cli --test e2e_cli
+        env:
+          LOOP_TEST_ENGINE: fjall
 
   msrv:
     runs-on: ubuntu-24.04

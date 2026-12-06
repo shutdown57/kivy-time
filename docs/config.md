@@ -37,7 +37,8 @@ Durations and sizes are plain integers, with the unit in the key name (`_ms`, `_
 | `snapshot_interval_secs` | `300` | Snapshot every this many seconds… |
 | `snapshot_wal_bytes` | `268435456` | …or after this much WAL (256 MiB), whichever comes first. |
 | `snapshots_keep` | `2` | Snapshots kept per shard. At least 1. |
-| `vlog_threshold_bytes` | `4096` | Values this large or larger move to the value log at snapshot time. |
+| `vlog_threshold_bytes` | `4096` | Memory engine: entry values this large or larger move to the value log at snapshot time (docs/durability.md). |
+| `io_uring` | `false` | WAL writes and syncs through io_uring. Needs a build with the `io-uring` feature. Falls back to std I/O with a warning when the kernel, a container's seccomp profile or systemd refuses io_uring. Benchmarks show no gain (docs/benchmarks.md). |
 
 ## [durability]
 

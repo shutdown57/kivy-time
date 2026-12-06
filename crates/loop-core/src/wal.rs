@@ -690,13 +690,41 @@ impl Drop for ExternalSync {
     }
 }
 
+/// WAL I/O through io_uring (`storage.io_uring`; needs the `io-uring` feature).
+static IO_URING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Turns io_uring for WAL writes and syncs on or off (process-wide).
+pub(crate) fn use_io_uring(on: bool) {
+    if on && !cfg!(feature = "io-uring") {
+        tracing::warn!("storage.io_uring: this build has no io-uring feature; using std I/O");
+    }
+    IO_URING.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(feature = "io-uring")]
+fn uring() -> bool {
+    IO_URING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn write_at(f: &File, buf: &[u8], offset: u64) -> io::Result<()> {
     fail::fail_point!("wal-write", |_| Err(io::Error::from_raw_os_error(28))); // ENOSPC
+    #[cfg(feature = "io-uring")]
+    if uring()
+        && let Some(r) = crate::uring::write_at(f, buf, offset)
+    {
+        return r;
+    }
     f.write_all_at(buf, offset)
 }
 
 fn sync_data(f: &File) -> io::Result<()> {
     fail::fail_point!("wal-fsync", |_| Err(io::Error::from_raw_os_error(5))); // EIO
+    #[cfg(feature = "io-uring")]
+    if uring()
+        && let Some(r) = crate::uring::sync_data(f)
+    {
+        return r;
+    }
     f.sync_data()
 }
 

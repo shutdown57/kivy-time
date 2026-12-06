@@ -56,6 +56,7 @@ fn cfg(mode: &str) -> StoreConfig {
     StoreConfig {
         segment_bytes: 32 << 10,
         snapshot_wal_bytes: 48 << 10,
+        io_uring: mode.starts_with("uring"),
         vlog_threshold: if mode.starts_with("vlog") {
             64
         } else {
@@ -255,6 +256,12 @@ fn crash_vlog_group_mode() {
 #[test]
 fn crash_vlog_async_mode() {
     crash_runs("vlog-async");
+}
+
+#[cfg(feature = "io-uring")]
+#[test]
+fn crash_uring_group_mode() {
+    crash_runs("uring-group");
 }
 
 #[test]

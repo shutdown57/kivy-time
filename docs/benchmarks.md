@@ -177,3 +177,18 @@ other, 100,000 keys with 100-byte values, 16-core desktop, tmpfs.
 The first fjall version did 39k ops/s: every batch re-scanned the tombstones
 that replaced entries leave at the head of the `due` index. Due scans now seek
 from a lower bound kept in memory.
+
+## WAL I/O: std vs io_uring (P12)
+
+`LOOP_BENCH_DIR=<dir> cargo test --release -p loop-core --features io-uring --test uring bench -- --ignored --nocapture`.
+One shard on a SATA SSD (btrfs, WAL directory NOCOW), 40-byte values, two rounds.
+
+| I/O | group commit (64-op batches, each waits for fsync) | async (1000-op batches) |
+|---|---|---|
+| std | 31k ops/s | 0.95–0.99M ops/s |
+| io_uring | 31k ops/s | 0.93–0.96M ops/s |
+
+There is no difference. Each operation still waits for its own completion,
+and writes and syncs happen on different threads, so io_uring saves no
+syscalls here. `storage.io_uring` stays off by default and std I/O is the
+default build.

@@ -16,6 +16,8 @@ mod snapshot;
 pub mod store;
 pub mod subs;
 pub mod time;
+#[cfg(feature = "io-uring")]
+mod uring;
 pub mod value;
 pub mod vlog;
 pub mod wal;
