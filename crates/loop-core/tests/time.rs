@@ -303,3 +303,12 @@ proptest! {
         let _ = parse(&s, &opts());
     }
 }
+
+/// `+…` is tried as a relative span first; ISO expanded years must still parse.
+#[test]
+fn plus_prefix_relative_vs_expanded_year() {
+    assert_eq!(start("+002026-01-01T00:00:00Z"), start("2026-01-01T00:00:00Z"));
+    assert_eq!(start("+1h") - start("+0s"), 3_600_000_000_000);
+    assert_eq!(start("in 1h") - start("+0s"), 3_600_000_000_000);
+    assert!(parse("+banana", &opts()).is_err());
+}

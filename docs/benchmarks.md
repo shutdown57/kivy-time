@@ -207,12 +207,40 @@ default build.
 | 32 × 16 | 4 | 0.35M |
 | 32 × 16 | 1 | 0.21M |
 
-The server is saturated: more client threads don't help, more connections
-add mostly latency, and fewer shards are slower. The in-process benchmark
-(0.77M at `-P 16`) shared the machine's cores differently and didn't parse
-replies. The 1M target at `-P 16` is not met. Finding where the time goes
-needs a profiler, and `samply`/`perf` need `kernel.perf_event_paranoid ≤ 1`
-(root) on this machine.
+**Profile** (`samply`, `kernel.perf_event_paranoid=1`). The CPUs weren't the
+limit: the I/O threads were about 19% busy and the shard writers about 33%.
+The cap was **async backpressure on btrfs**. Under this load an fsync takes
+longer than `durability.max_unflushed_age_ms` (100 ms), so writers stall until
+the flusher catches up. Every run then lands within 1 ms of 443.8k ops/s,
+whatever the code changes.
+
+| Same benchmark (128 × 16, 16 shards) | ops/s |
+|---|---|
+| SSD (btrfs), defaults | 0.43–0.44M |
+| SSD (btrfs), `max_unflushed_age_ms = 10000` | 0.57–0.70M |
+| tmpfs | 0.70–0.75M |
+| tmpfs, after the time-parse fast path below | 0.75–0.80M |
+
+That stall is what `async` promises (at most `max_unflushed_age_ms` of
+acknowledged writes lost on power failure), so it stays. Raising the limit
+trades a longer loss window for throughput (tuning.md).
+
+Where the CPU time goes on the RESP path:
+- **Time parsing, 10%:** `+1h` used to fail six jiff parses, each allocating
+  an error, before reaching the relative-time parser. `+…` and `in …` are now
+  tried as relative times first, worth 5–13% on tmpfs.
+- **The JSON detour, about 25%:** RESP commands become the HTTP JSON body and
+  go through the same `write_op`, and replies are built as JSON and then
+  converted. This keeps the two frontends identical; removing it is a larger
+  refactor.
+- **glibc malloc lock contention, about 10%:** the mimalloc build is 4–10%
+  faster.
+- The rest is socket syscalls, tokio, and the fan-out of each pipeline to up
+  to 16 shards.
+
+The 1M target at `-P 16` is not met (0.80M on tmpfs). Tried and dropped:
+letting the flusher batch `async`-only fsyncs (`flush_interval_ms` 1 vs 10)
+made no difference.
 
 `examples/shell/redis-cli.sh` passes with `valkey-cli` standing in for `redis-cli`.
 
@@ -234,7 +262,7 @@ the real `loop serve`, 10,000 keys, one `get` at a time, random keys, idle machi
 | HTTP get < 200 µs p99 | 49.2 µs | Round-trip latency |
 | async writes 2–5M/s | 2.57M/s tmpfs, 1.6M/s SATA SSD | P5 |
 | group-commit writes ≥ 500k/s | 1.41M/s (8 shards) | P5 |
-| RESP ≥ 1M/s (`redis-benchmark -P 16`) | **not met:** 0.44–0.55M/s with a separate client process; 1.04M/s in-process at `-P 64` | RESP |
+| RESP ≥ 1M/s (`redis-benchmark -P 16`) | **not met:** 0.44M/s on btrfs (capped by async backpressure), 0.80M/s on tmpfs; 1.04M/s in-process at `-P 64` | RESP with a separate client |
 | fire lateness p99 < 50 µs | 31–47 µs (tmpfs, no write load) | P7 |
 | recovery ≥ 1M records/s | 2.66M/s | P4 |
 

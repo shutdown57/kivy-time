@@ -31,5 +31,12 @@ late by an fsync. This hasn't been measured on ext4 or xfs yet; if fire
 lateness matters, check your filesystem with the scheduler benchmark
 (`docs/benchmarks.md`, P7) under write load.
 
+`async` write throughput on btrfs is often set by fsync speed: when the
+oldest unsynced write is older than `durability.max_unflushed_age_ms`
+(100 ms), writers wait for the flusher. In the RESP benchmark (docs/benchmarks.md)
+that capped a SATA SSD at 0.44M ops/s; 10 s allowed 0.57–0.70M. The
+setting is the power-loss window for `async` writes, so raise it only if
+losing that much is acceptable.
+
 Other platforms use a plain condvar sleep (announced at startup); clock
 changes are noticed only at the next wake-up.

@@ -135,6 +135,13 @@ pub fn parse(input: &str, o: &ParseOpts) -> Result<Parsed, TimeError> {
     if let Some(r) = keyword(s, o) {
         return r;
     }
+    // The common write form ("+10m", "in 1h"): skip six failing jiff parses,
+    // each of which allocates an error. A span is never also an ISO time.
+    if (s.starts_with('+') || s.starts_with("in "))
+        && let Some(r) = relative(s, o)
+    {
+        return r;
+    }
     if s.contains('[') {
         let z: ZonedDateTime = s
             .parse()
