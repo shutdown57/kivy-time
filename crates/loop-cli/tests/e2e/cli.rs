@@ -203,7 +203,7 @@ fn every_command_and_exit_code() {
         "--count",
         "3",
     ]);
-    let w = s.ok(&["watch", "tick", "--count", "2", "-o", "jsonl"]);
+    let w = s.ok(&["watch", "ti*", "--count", "2", "-o", "jsonl"]);
     let evs: Vec<serde_json::Value> = w
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
@@ -347,7 +347,8 @@ fn admin_tokens_completions_profiles() {
     std::fs::create_dir_all(&cfg).unwrap();
     std::fs::write(
         cfg.join("cli.toml"),
-        "[profiles.default]\noutput = \"jsonl\"\n[profiles.t]\noutput = \"text\"\n",
+        "[profiles.default]\noutput = \"jsonl\"\n[profiles.t]\noutput = \"text\"\n\
+         [profiles.far]\nsocket = \"/nonexistent/loop.sock\"\n",
     )
     .unwrap();
     assert!(s.ok(&["keys", "jobs/"]).starts_with("\"jobs/a\""));
@@ -357,6 +358,8 @@ fn admin_tokens_completions_profiles() {
     );
     assert!(s.ok(&["keys", "jobs/", "-o", "text"]).starts_with("jobs/a"));
     assert_eq!(s.run(&["--profile", "nope", "keys"]).0, 2);
+    // $LOOP_SOCKET (set by `run`) beats the profile's socket.
+    assert!(s.ok(&["--profile", "far", "health"]).starts_with("ok"));
 }
 
 #[test]

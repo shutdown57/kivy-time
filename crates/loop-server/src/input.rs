@@ -7,12 +7,12 @@ use loop_core::schedule::{CatchUp, Limits, ScheduleSpec};
 use loop_core::time::{self, Format, Nanos};
 use loop_core::{Filter, Key, Mode, Op, Value};
 
-/// `10s`, `1h 30m`, `7d` (jiff's friendly format).
+/// `10s`, `1h 30m`, `7d` (days are 24 h; see `loop_core::time::duration`).
 ///
 /// # Errors
 /// Not a duration, or negative.
 pub fn duration(s: &str) -> Result<Duration, String> {
-    let d: jiff::SignedDuration = s.parse().map_err(|e| format!("bad duration {s:?}: {e}"))?;
+    let d = loop_core::time::duration(s)?;
     d.try_into().map_err(|_| format!("negative duration {s:?}"))
 }
 
@@ -235,5 +235,6 @@ mod tests {
         assert!(zone("Nowhere/Land").is_err());
         assert!(duration("-1s").is_err() && catch_up("x").is_err());
         assert_eq!(duration("1m").unwrap(), Duration::from_secs(60));
+        assert_eq!(duration("7d").unwrap(), Duration::from_secs(7 * 86_400));
     }
 }

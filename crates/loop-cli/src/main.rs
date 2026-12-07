@@ -26,10 +26,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Run the server (until SIGTERM / SIGINT; SIGHUP reloads the log filter).
+    /// Run the server (until SIGTERM / SIGINT; SIGHUP reloads the log filter and tokens).
     Serve {
         #[command(flatten)]
         src: SourceArgs,
+        /// What to do about WAL corruption with valid records after it
+        /// (a torn tail is always repaired).
+        #[arg(long, value_enum, default_value_t = WalRecovery::Strict)]
+        wal_recovery: WalRecovery,
     },
     #[command(flatten)]
     Data(Box<client::DataCmd>),
@@ -98,6 +102,26 @@ enum TokenCmd {
         #[arg(long, value_delimiter = ',', default_value = "read,write")]
         scopes: Vec<String>,
     },
+}
+
+#[derive(Copy, Clone, ValueEnum)]
+enum WalRecovery {
+    /// Refuse to start.
+    Strict,
+    /// Keep everything before the bad record, quarantine the rest.
+    PointInTime,
+    /// Skip bad records and go on (revisions may have gaps).
+    SkipCorrupted,
+}
+
+impl From<WalRecovery> for loop_core::RecoveryMode {
+    fn from(w: WalRecovery) -> Self {
+        match w {
+            WalRecovery::Strict => Self::TolerateTail,
+            WalRecovery::PointInTime => Self::PointInTime,
+            WalRecovery::SkipCorrupted => Self::SkipCorrupted,
+        }
+    }
 }
 
 #[derive(Copy, Clone, ValueEnum)]
@@ -248,7 +272,7 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli, env: &Env) -> anyhow::Result<()> {
     match cli.cmd {
-        Cmd::Serve { src } => {
+        Cmd::Serve { src, wal_recovery } => {
             let cfg = load(&src, env)?;
             let (file, set, env2) = (src.config.clone(), src.set.clone(), env.clone());
             let reload = move || {
@@ -260,7 +284,12 @@ fn run(cli: Cli, env: &Env) -> anyhow::Result<()> {
                 })
                 .map_err(|e| e.to_string())
             };
-            Ok(loop_server::serve::serve(&cfg, env, reload)?)
+            Ok(loop_server::serve::serve(
+                &cfg,
+                env,
+                wal_recovery.into(),
+                reload,
+            )?)
         }
         Cmd::Data(cmd) => client::data(cli.global, *cmd, env),
         Cmd::Admin {

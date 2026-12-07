@@ -74,8 +74,20 @@ impl Global {
                 .or(p.time_format)
                 .unwrap_or_else(|| "rfc3339".into()),
             tz: self.tz.or(p.tz),
-            socket: self.socket.or(p.socket),
-            token_file: self.token_file.or(p.token_file),
+            // flag > environment > profile
+            socket: self
+                .socket
+                .or_else(|| {
+                    env.get("LOOP_SOCKET")
+                        .filter(|s| !s.is_empty())
+                        .map(Into::into)
+                })
+                .or(p.socket),
+            token_file: match self.token_file {
+                Some(f) => Some(f),
+                None if env.get("LOOP_TOKEN").is_some_and(|t| !t.is_empty()) => None,
+                None => p.token_file,
+            },
             timeout: self.timeout.or(p.timeout).unwrap_or_else(|| "30s".into()),
         })
     }
@@ -286,7 +298,7 @@ pub enum DataCmd {
     },
     /// Print due events as they fire.
     Watch {
-        /// Only this key.
+        /// Only this key; `prefix*` watches every key starting with `prefix`.
         #[arg(add = ArgValueCompleter::new(complete_keys))]
         key: Option<String>,
         /// Keys starting with this.
@@ -537,9 +549,6 @@ fn tz_name(cx: &Ctx) -> String {
 fn socket(g: &Settings, env: &Env) -> anyhow::Result<PathBuf> {
     if let Some(s) = &g.socket {
         return Ok(s.clone());
-    }
-    if let Some(s) = env.get("LOOP_SOCKET").filter(|s| !s.is_empty()) {
-        return Ok(s.into());
     }
     Ok(loop_server::unix::socket_path(&server_config(env)?, env))
 }
@@ -848,7 +857,7 @@ async fn exec(cx: &Ctx, c: &Client, cmd: DataCmd) -> anyhow::Result<()> {
             count,
         } => {
             let filter = match (key, prefix) {
-                (Some(k), _) => Filter::Key(Key::from(k.as_str())),
+                (Some(k), _) => loop_server::input::filter(&k),
                 (None, p) => Filter::Prefix(p.unwrap_or_default().into()),
             };
             let from = from
@@ -1185,7 +1194,7 @@ async fn subs(cx: &Ctx, c: &Client, cmd: SubsCmd) -> anyhow::Result<()> {
             all,
         } => {
             let filter = match (key, prefix) {
-                (Some(k), _) => Filter::Key(Key::from(k.as_str())),
+                (Some(k), _) => loop_server::input::filter(&k),
                 (None, p) => Filter::Prefix(p.unwrap_or_default().into()),
             };
             let cfg = SubConfig {

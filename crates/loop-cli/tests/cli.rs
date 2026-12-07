@@ -207,3 +207,80 @@ fn cron_explain() {
         "{err}"
     );
 }
+
+#[test]
+fn serve_wal_recovery() {
+    use std::process::Stdio;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use loop_core::time::Nanos;
+    use loop_core::{DataDir, Op, Store, StoreConfig, Value};
+
+    let d = tempfile::tempdir().unwrap();
+    let data = d.path().join("data");
+    {
+        let dd = DataDir::open(&data, 1).unwrap();
+        let cfg = StoreConfig {
+            segment_bytes: 16 << 10,
+            ..StoreConfig::default()
+        };
+        let (mut s, _) = Store::open(&dd, 0, cfg).unwrap();
+        let mut ops: Vec<Op> = (0..2000)
+            .map(|i| Op::Set {
+                key: Arc::from(format!("k{i}")),
+                time: Nanos(i),
+                value: Value::Int(i),
+                fire: false,
+                mode: None,
+            })
+            .collect();
+        let rev = s.apply(&mut ops, Nanos(1), &mut Vec::new());
+        s.durability().wait(rev).unwrap();
+    }
+    // Corrupt a record in the first segment: valid ones follow.
+    let seg = data.join("shard-0/wal/00000000000000000001.log");
+    let mut b = std::fs::read(&seg).unwrap();
+    b[32 + 30] ^= 0xff;
+    std::fs::write(&seg, b).unwrap();
+
+    let sock = d.path().join("s.sock");
+    let serve = |extra: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_loop"));
+        c.env_clear()
+            .env("HOME", d.path())
+            .args([
+                "serve",
+                "--set",
+                &format!("server.data_dir=\"{}\"", data.display()),
+                "--set",
+                &format!("unix.path=\"{}\"", sock.display()),
+                "--set",
+                "storage.shards=1",
+                "--set",
+                "http.listen=\"\"",
+            ])
+            .args(extra);
+        c
+    };
+    let o = serve(&[]).output().unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("--wal-recovery"));
+
+    let mut child = serve(&["--wal-recovery", "point-in-time"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let t = Instant::now();
+    while !sock.exists() {
+        assert!(
+            t.elapsed() < Duration::from_secs(10),
+            "server did not start"
+        );
+        assert!(child.try_wait().unwrap().is_none(), "server exited");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = Command::new("kill").arg(child.id().to_string()).status();
+    let _ = child.wait();
+}

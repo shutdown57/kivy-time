@@ -183,8 +183,36 @@ pub(crate) fn format_decimal(ns: i128, unit: i128, digits: u32) -> String {
     format!("{sign}{int}.{}", f.trim_end_matches('0'))
 }
 
+/// An exact duration: `10s`, `1h 30m`, `1.5h`, `7d`, `2w` (jiff's friendly
+/// format). Days and weeks count as 24 h and 7 × 24 h; months and years are
+/// refused (they have no fixed length: use a `calendar` schedule).
+///
+/// # Errors
+/// Not a duration, or months / years.
+pub fn duration(s: &str) -> Result<jiff::SignedDuration, String> {
+    let span: jiff::Span = s
+        .trim()
+        .parse()
+        .map_err(|e| format!("bad duration {s:?}: {e}"))?;
+    span.to_duration(jiff::SpanRelativeTo::days_are_24_hours())
+        .map_err(|_| format!("bad duration {s:?}: months and years have no fixed length"))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn durations() {
+        use jiff::SignedDuration as D;
+        assert_eq!(super::duration("7d").unwrap(), D::from_hours(168));
+        assert_eq!(super::duration("1w 1d").unwrap(), D::from_hours(192));
+        assert_eq!(super::duration("1h 30m").unwrap(), D::from_mins(90));
+        assert_eq!(super::duration("1.5h").unwrap(), D::from_mins(90));
+        assert_eq!(super::duration("-2s").unwrap(), D::from_secs(-2));
+        assert!(super::duration("1 month").is_err());
+        assert!(super::duration("1y").is_err());
+        assert!(super::duration("soon").is_err());
+    }
+
     use super::*;
 
     #[test]

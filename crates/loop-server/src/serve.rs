@@ -54,6 +54,7 @@ fn notify(env: &Env, msg: &str) {
 pub fn serve(
     cfg: &Config,
     env: &Env,
+    recovery: RecoveryMode,
     reload: impl Fn() -> Result<Config, String> + Send + 'static,
 ) -> Result<(), ServeError> {
     let log = logging::init(&cfg.log, cfg.data_dir(), env)?;
@@ -63,7 +64,7 @@ pub fn serve(
         .build()?;
     rt.block_on(async {
         let c = cfg.clone();
-        let (db, reports) = tokio::task::spawn_blocking(move || db::open(&c, RecoveryMode::default()))
+        let (db, reports) = tokio::task::spawn_blocking(move || db::open(&c, recovery))
             .await
             .expect("open task")?;
         for (i, r) in reports.iter().enumerate() {

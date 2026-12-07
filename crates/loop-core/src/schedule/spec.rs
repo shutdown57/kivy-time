@@ -1,6 +1,6 @@
 //! The text form of a schedule, as clients send it and as it is stored:
 //!
-//! - `every 10s`, `every 1h30m` (exact elapsed time)
+//! - `every 10s`, `every 1h30m`, `every 1d` (exact elapsed time; a day is 24 h)
 //! - `calendar 1 month`, `calendar 1d 6h` (wall-clock steps)
 //! - `weekdays mon-fri 09:00`, `weekdays sat,sun 10:30:15.5`
 //! - anything else is a cron expression (`*/5 * * * *`, `@daily`)
@@ -9,8 +9,8 @@
 
 use std::sync::Arc;
 
+use jiff::Span;
 use jiff::tz::TimeZone;
-use jiff::{SignedDuration, Span};
 
 use super::{Cron, Schedule};
 
@@ -76,11 +76,7 @@ impl ScheduleSpec {
                 .filter(|r| r.starts_with(char::is_whitespace))
         };
         let schedule = if let Some(d) = word("every") {
-            let d: SignedDuration = d
-                .trim()
-                .parse()
-                .map_err(|e| format!("bad interval {:?}: {e}", d.trim()))?;
-            Schedule::Every(d)
+            Schedule::Every(crate::time::duration(d).map_err(|e| format!("every: {e}"))?)
         } else if let Some(s) = word("calendar") {
             let s: Span = s
                 .trim()
