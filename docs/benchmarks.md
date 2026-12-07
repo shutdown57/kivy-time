@@ -193,6 +193,29 @@ and writes and syncs happen on different threads, so io_uring saves no
 syscalls here. `storage.io_uring` stays off by default and std I/O is the
 default build.
 
+## RESP with a separate client (P16)
+
+`valkey-benchmark` (same tool and options as `redis-benchmark`, from the
+`valkey/valkey:8` image, `--network host`) against `loop serve` with defaults
+(16 shards, `async`), `LOOP.SET bench/__rand_int__ +1h VALUE x`, 100k keys:
+
+| Connections × pipeline | Shards | ops/s |
+|---|---|---|
+| 32 × 16 | 16 | 0.44–0.47M (same with 1 or 4 client threads) |
+| 128 × 16 | 16 | 0.47M |
+| 512 × 16 | 16 | 0.55M (p50 9.7 ms) |
+| 32 × 16 | 4 | 0.35M |
+| 32 × 16 | 1 | 0.21M |
+
+The server is saturated: more client threads don't help, more connections
+add mostly latency, and fewer shards are slower. The in-process benchmark
+(0.77M at `-P 16`) shared the machine's cores differently and didn't parse
+replies. The 1M target at `-P 16` is not met. Finding where the time goes
+needs a profiler, and `samply`/`perf` need `kernel.perf_event_paranoid ≤ 1`
+(root) on this machine.
+
+`examples/shell/redis-cli.sh` passes with `valkey-cli` standing in for `redis-cli`.
+
 ## Round-trip latency (P16)
 
 `cargo test --release -p loop-cli --test latency -- --ignored --nocapture`:
@@ -211,7 +234,7 @@ the real `loop serve`, 10,000 keys, one `get` at a time, random keys, idle machi
 | HTTP get < 200 µs p99 | 49.2 µs | Round-trip latency |
 | async writes 2–5M/s | 2.57M/s tmpfs, 1.6M/s SATA SSD | P5 |
 | group-commit writes ≥ 500k/s | 1.41M/s (8 shards) | P5 |
-| RESP ≥ 1M/s | 1.04M/s at `-P 64`, 0.77M/s at `-P 16` | RESP |
+| RESP ≥ 1M/s (`redis-benchmark -P 16`) | **not met:** 0.44–0.55M/s with a separate client process; 1.04M/s in-process at `-P 64` | RESP |
 | fire lateness p99 < 50 µs | 31–47 µs (tmpfs, no write load) | P7 |
 | recovery ≥ 1M records/s | 2.66M/s | P4 |
 

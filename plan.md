@@ -1295,6 +1295,25 @@ loop set|append|get|history|del|cas|exists|at|range|next|keys|defer|watch|ack|na
   - LazyFS and slow-disk (dm-delay) chaos: need tools or root not present; never in a VM.
   - The 24 h soak: the harness takes any length (`LOOP_SOAK_SECS=86400`).
 
+**P16c (rev 3), v1.0 audit, in progress: every "done when", checked again.**
+- **Checked now:**
+  - `promtool check metrics` (prom/prometheus image) passes on a live `/metrics`, and every documented metric is present except `loop_deliveries_total`, which appears after the first webhook delivery.
+  - `examples/shell/redis-cli.sh` passes with `valkey-cli`; `COMMAND DOCS` replies with an empty map, and clients fall back to plain completion.
+  - CGPM Resolution 5 is re-checked against the BIPM CCTF president's statement; docs/formats.md is unchanged apart from the source.
+- **Met with a stand-in** (recorded in each phase's notes):
+  - loom → real-thread tests (P3) and a wake stress test (P7)
+  - shuttle → the same stress test (P7)
+  - the stateright ack model → a randomized ack/nack/claim/restart test (P7; stateright is used for linearizability in P16a)
+  - the 24 h soak → 15 minutes
+- **Not met:**
+  1. **LazyFS power-loss tests (P4, P12).** LazyFS isn't installed. It would run in a container with `/dev/fuse`, which isn't a VM.
+  2. **RESP `-P 16` ≥ 1M ops/s (P11).** 0.44–0.55M/s from a separate client process, with the server saturated. A profile needs `perf_event_paranoid ≤ 1` (root).
+  3. **Redis client matrix in CI containers (P11):** redis-py, ioredis, go-redis, Jedis, redis-rs. There's no CI job for it.
+  4. **One op per request ≥ 1M ops/s on one connection (P8).** 0.27M/s; the target holds only with batching (2.2M/s at 64 ops/request).
+  5. **Clean-chroot PKGBUILD build (P15).** Needs devtools and root.
+  6. **Linear write scaling to the core count (P5).** Linear to 4 shards, then it flattens (2.57M/s at 16).
+  7. **Official Standard Webhooks check in CI (P10).** The test skips without `STANDARDWEBHOOKS_PYTHON`, and CI doesn't set it.
+
 ---
 
 ## Testing strategy (applies to every phase)

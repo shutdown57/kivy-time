@@ -69,4 +69,4 @@ The embedded table has all 28 entries, from 1972-01-01 (TAI − UTC = 10 s) to 2
 
 Checked 2026-12-06 against press coverage and the BIPM draft resolutions. The final adopted text on bipm.org was not retrieved; re-check it before v1.0.
 
-Sources: [BIPM CGPM-2026 draft resolutions](https://www.bipm.org/documents/d/guest/cgpm-2026-draft-resolutions), [Euronews, 2026-10-16](https://www.euronews.com/2026/10/16/global-timekeeping-rules-change-leap-second-scrapped-from-2027), [IERS Bulletin C](https://hpiers.obspm.fr/iers/bul/bulc/bulletinc.dat).
+Sources: [statement by the CCTF president after the vote](https://www.bipm.org/documents/d/guest/statement-cctf-president-cgpm-2026) (re-checked for v1.0, December 2026), [BIPM CGPM-2026 draft resolutions](https://www.bipm.org/documents/d/guest/cgpm-2026-draft-resolutions), [Euronews, 2026-10-16](https://www.euronews.com/2026/10/16/global-timekeeping-rules-change-leap-second-scrapped-from-2027), [IERS Bulletin C](https://hpiers.obspm.fr/iers/bul/bulc/bulletinc.dat).
