@@ -6,6 +6,8 @@
 //! (req_id 0), answered by `Welcome` or `Error`. Payloads use the codec of
 //! `loop_core::codec` (shared with the WAL).
 
+#![warn(missing_docs)]
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,25 +23,42 @@ use loop_core::{
 pub const VERSION: u16 = 1;
 /// Bytes after `len`: kind, flags, req_id.
 pub const HEADER_REST: usize = 1 + 2 + 4;
+/// Largest frame (`len`) a server accepts by default (`[unix] max_frame_bytes`).
 pub const DEFAULT_MAX_FRAME: u32 = 16 << 20;
 
-/// Error codes (plan.md error table), with their CLI exit codes.
+/// Error codes, shared by every frontend (docs/errors.md), with their CLI
+/// exit codes. The number is what goes on the wire.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(u16)]
 pub enum Code {
+    /// No such key, entry, subscription or event.
     NotFound = 1,
+    /// A condition failed (CAS, transaction, create-only) or the request
+    /// clashes with the current state (append to a single key).
     Conflict = 2,
+    /// The request is malformed or a value is out of range.
     InvalidArgument = 3,
+    /// Well-formed but not doable (a cross-shard transaction).
     Unprocessable = 4,
+    /// HTTP only: the body is not JSON.
     UnsupportedMedia = 5,
+    /// Over a size limit (key, value, frame, ops per batch or transaction).
     TooLarge = 6,
+    /// No credentials where they are required.
     Unauthenticated = 7,
+    /// Unknown, expired or used-up credentials.
     WrongCredentials = 8,
+    /// The credentials don't allow this (scope, peer uid).
     Forbidden = 9,
+    /// Over the token's request rate; retry later.
     RateLimited = 10,
+    /// Over a server limit (connections, requests, memory budget); retry later.
     Overloaded = 11,
+    /// Shutting down, or a shard stopped after a storage failure.
     Unavailable = 12,
+    /// No answer in time (idle connection, request timeout).
     Timeout = 13,
+    /// A bug or an unknown code.
     Internal = 14,
 }
 
@@ -61,6 +80,7 @@ impl Code {
         Code::Internal,
     ];
 
+    /// The code with this wire number; unknown numbers are `Internal`.
     #[must_use]
     pub fn from_u16(v: u16) -> Self {
         Self::ALL
@@ -69,6 +89,7 @@ impl Code {
             .unwrap_or(Code::Internal)
     }
 
+    /// The stable name: `NOT_FOUND`, `CONFLICT`, …
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
@@ -89,6 +110,7 @@ impl Code {
         }
     }
 
+    /// The `loop` CLI's exit code for this error.
     #[must_use]
     pub fn exit_code(self) -> u8 {
         match self {
@@ -105,6 +127,7 @@ impl Code {
         }
     }
 
+    /// The code of an engine error.
     #[must_use]
     pub fn of(e: &Error) -> Self {
         match e {
@@ -123,11 +146,14 @@ impl Code {
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{}: {message}", code.name())]
 pub struct WireError {
+    /// What went wrong, as a stable code.
     pub code: Code,
+    /// For people; don't match on it.
     pub message: String,
 }
 
 impl WireError {
+    /// An error with this code and message.
     #[must_use]
     pub fn new(code: Code, message: impl Into<String>) -> Self {
         Self {
@@ -152,116 +178,201 @@ impl From<&Error> for WireError {
     }
 }
 
+/// The first frame a client sends (req_id 0).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hello {
+    /// Oldest protocol version the client speaks.
     pub min_ver: u16,
+    /// Newest protocol version the client speaks.
     pub max_ver: u16,
+    /// Optional features the client wants (none are defined; servers ignore it).
     pub features: u64,
+    /// A token, if the client has one. The socket authorizes by peer
+    /// credentials (`[unix] peer_uids` / `peer_gid`), so servers ignore it.
     pub token: Option<String>,
 }
 
+/// The server's answer to `Hello`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Welcome {
+    /// The protocol version the connection uses.
     pub ver: u16,
+    /// Features the server turned on (none are defined: 0).
     pub features: u64,
+    /// Largest frame the server accepts.
     pub max_frame: u32,
+    /// `[limits] key_max_bytes`.
     pub key_max: u32,
+    /// `[limits] value_max_bytes`.
     pub value_max: u32,
+    /// The server's crate version.
     pub server_version: String,
 }
 
 /// Write acknowledgement for `Request::Write` (0 = the server's default).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum Durability {
+    /// The server's `[durability] default`.
     #[default]
     Default,
+    /// Reply once written to the OS (lost on power failure until synced).
     Async,
+    /// Reply after the next shared `fdatasync`.
     Group,
+    /// Reply after an `fdatasync` (currently the same as `Group`).
     Sync,
 }
 
+/// A request frame (kinds 1–25). Each gets the `Response` named in its
+/// doc, or `Error`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
+    /// The handshake (`Welcome`).
     Hello(Hello),
+    /// Apply ops; each gets its own result, in order (`Results`). At most
+    /// `[limits] batch_max_ops` ops, `txn_max_ops` per transaction.
     Write {
+        /// When to reply.
         durability: Durability,
+        /// The ops, in order (not atomic together: use `Op::Txn`).
         ops: Vec<Op>,
     },
+    /// One key (`Key`, `None` if missing).
     Get {
+        /// The key.
         key: Key,
     },
+    /// A key's entries (`Entries`; `NOT_FOUND` for a missing key).
     History {
+        /// The key.
         key: Key,
+        /// Only entries in this time range.
         range: Option<TimeRange>,
+        /// Continue after this `(time, seq)` (the previous page's `next`).
         after: Option<(Nanos, u32)>,
+        /// Page size, 1 to `[limits] list_max` (0 means 1).
         limit: u32,
+        /// Newest first.
         reverse: bool,
     },
+    /// Entries of every key in a time range (`KeyedEntries`).
     Range {
+        /// `start <= time < end`.
         range: TimeRange,
+        /// The previous page's `next`.
         after: Option<RangeCursor>,
+        /// Page size, 1 to `[limits] list_max` (0 means 1).
         limit: u32,
     },
+    /// The next pending entries (`KeyedEntries`, no `next`).
     Next {
+        /// How many, 1 to `[limits] list_max`.
         n: u32,
     },
+    /// Key names in order (`Keys`).
     Keys {
+        /// Only keys starting with this.
         prefix: String,
+        /// Continue after this key (the previous page's `next`).
         after: Option<String>,
+        /// Page size, 1 to `[limits] list_max` (0 means 1).
         limit: u32,
     },
+    /// Counts (`Stats`).
     Stats,
+    /// Liveness (`Ok`).
     Health,
     /// A stream: `Event`/`Lagged`/`Reset` frames, as many as granted credit
     /// (`credit` now, more with `Credit`), until `Cancel` or the end.
     Watch {
+        /// Which keys.
         filter: Filter,
+        /// Resume after this cursor (`Reset` if it is too old).
         from: Option<Cursor>,
+        /// Events the server may send before more `Credit`.
         credit: u32,
     },
-    /// More credit for the stream with this frame's req_id.
+    /// More credit for the stream with this frame's req_id (no answer;
+    /// ignored for other req_ids).
     Credit {
+        /// How many more events.
         n: u32,
     },
-    /// Stop the stream with this frame's req_id (answered with `End`).
+    /// Stop the request with this frame's req_id, a stream or not
+    /// (answered with `End`; nothing if no such request is in flight).
     Cancel,
+    /// Create a durable subscription (`Bool(true)`; again with the same
+    /// config is fine, with another config `CONFLICT`).
     SubCreate {
+        /// 1 to 256 bytes.
         name: String,
+        /// Filter, start point and delivery limits.
         cfg: SubConfig,
     },
+    /// Delete a subscription (`Bool(true)`; `NOT_FOUND` if there is none).
     SubDelete {
+        /// The subscription.
         name: String,
     },
+    /// Every subscription (`Subs`).
     SubList,
+    /// One subscription with its counts (`SubInfo`).
     SubInfo {
+        /// The subscription.
         name: String,
     },
+    /// Take up to `max` events for `consumer` (`Events`); unacked ones come
+    /// back after the subscription's `ack_wait`.
     Fetch {
+        /// The subscription.
         name: String,
+        /// Who takes them (for `Claim` and stats).
         consumer: String,
+        /// At most this many, 1 to `[limits] list_max`.
         max: u32,
     },
+    /// Done with an event (`Bool`: false if it was not in flight).
     Ack {
+        /// The subscription.
         name: String,
+        /// The event.
         id: EventId,
     },
+    /// Give an event back (`Bool`): redelivered after `delay`, or after the
+    /// subscription's backoff.
     Nack {
+        /// The subscription.
         name: String,
+        /// The event.
         id: EventId,
+        /// Wait this long first.
         delay: Option<Duration>,
     },
+    /// Take over events in flight for at least `min_idle` (`Events`).
     Claim {
+        /// The subscription.
         name: String,
+        /// The new owner.
         consumer: String,
+        /// Only events idle this long.
         min_idle: Duration,
+        /// At most this many, 1 to `[limits] list_max`.
         max: u32,
     },
+    /// The dead-letter queue (`Events`).
     Dlq {
+        /// The subscription.
         name: String,
     },
+    /// Replay or purge dead-lettered events (`Count`: how many changed).
+    /// `DlqAction::Add` is refused: events reach the DLQ after
+    /// `max_deliveries`.
     DlqApply {
+        /// The subscription.
         name: String,
+        /// The events.
         ids: Vec<EventId>,
+        /// Replay or purge.
         action: DlqAction,
     },
     /// Wait until every write so far is durable (answered with `Bool(true)`).
@@ -271,42 +382,71 @@ pub enum Request {
     /// Back up a consistent cut into `dir`, an absolute path on the
     /// server that must not exist (answered with `Revs`: the cut).
     Backup {
+        /// Where to write it.
         dir: String,
     },
 }
 
+/// A response frame (kinds 128–146), under the req_id of its request.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Response {
+    /// Answer to `Hello`.
     Welcome(Welcome),
+    /// One result per op of a `Write`, in order.
     Results(Vec<Result<OpResult, WireError>>),
+    /// Answer to `Get`: the key and all its state, or `None`.
     Key(Option<(Key, KeyEntry)>),
+    /// A page of one key's entries.
     Entries {
+        /// The entries.
         items: Vec<Entry>,
+        /// Pass as `after` for the next page; `None` at the end.
         next: Option<(Nanos, u32)>,
     },
+    /// A page of entries of many keys.
     KeyedEntries {
+        /// The entries with their keys.
         items: Vec<(Key, Entry)>,
+        /// Pass as `after` for the next page; `None` at the end.
         next: Option<RangeCursor>,
     },
+    /// A page of key names.
     Keys {
+        /// The keys.
         items: Vec<Key>,
+        /// Pass as `after` for the next page; `None` at the end.
         next: Option<Key>,
     },
+    /// Counts.
     Stats(Stats),
+    /// A due event on a `Watch` stream (uses one credit).
     Event(Arc<Event>),
+    /// The stream fell behind and this many events were dropped.
     Lagged(u64),
+    /// The resume cursor was too old for this shard: events were missed.
     Reset {
+        /// The shard.
         shard: u16,
     },
+    /// The stream (or cancelled request) is over.
     End,
+    /// Events of a subscription (`Fetch`, `Claim`, `Dlq`).
     Events(Vec<Arc<Event>>),
+    /// Every subscription with its config.
     Subs(Vec<(String, SubConfig)>),
+    /// One subscription with its counts.
     SubInfo(SubInfo),
+    /// `SubCreate`, `SubDelete`, `Flush`: always true. `Ack`, `Nack`:
+    /// whether the event was in flight.
     Bool(bool),
+    /// How many (`DlqApply`).
     Count(u64),
+    /// Answer to `Health`.
     Ok {
+        /// The server's crate version.
         server_version: String,
     },
+    /// The request failed.
     Error(WireError),
     /// One rev per shard.
     Revs(Vec<u64>),
@@ -401,9 +541,13 @@ pub fn request_name(kind: u8) -> &'static str {
 /// A decoded frame header plus payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frame {
+    /// Request kinds are below 128, responses 128 and up.
     pub kind: u8,
+    /// Reserved: 0 (servers refuse anything else).
     pub flags: u16,
+    /// Chosen by the client; responses carry their request's.
     pub req_id: u32,
+    /// The encoded request or response.
     pub payload: Vec<u8>,
 }
 

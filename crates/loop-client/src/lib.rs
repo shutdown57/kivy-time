@@ -13,6 +13,8 @@
 //!
 //! Examples: `examples/rust/` (`cargo run -p loop-client --example client`).
 
+#![warn(missing_docs)]
+
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -35,14 +37,19 @@ use loop_core::{
     SubConfig, SubInfo,
 };
 
+/// Why a request failed.
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
+    /// The server answered with an error (see `WireError::code`).
     #[error(transparent)]
     Server(#[from] WireError),
+    /// Connecting, reading or writing the socket failed.
     #[error("connection")]
     Io(#[from] std::io::Error),
+    /// The connection closed before the answer came.
     #[error("the connection closed")]
     Closed,
+    /// An answer of the wrong kind (a bug on one side, or a version mismatch).
     #[error("unexpected response: {0}")]
     Unexpected(String),
 }
@@ -75,8 +82,11 @@ type Result<T> = std::result::Result<T, ClientError>;
 /// most `tries` attempts in all.
 #[derive(Clone, Copy, Debug)]
 pub struct Backoff {
+    /// The first pause (default 50 ms).
     pub first: Duration,
+    /// The longest pause (default 5 s).
     pub max: Duration,
+    /// Attempts in all, the first included (default 10).
     pub tries: u32,
 }
 
@@ -132,6 +142,8 @@ enum Waiter {
 #[derive(Default)]
 struct Pending(Mutex<HashMap<u32, Waiter>>);
 
+/// A connection to a `loop` server's Unix socket. Cheap to clone: clones
+/// share the connection, and requests from any of them are pipelined.
 #[derive(Clone)]
 pub struct Client {
     out: mpsc::UnboundedSender<Vec<u8>>,
@@ -242,6 +254,7 @@ impl Client {
         })
     }
 
+    /// The server's handshake answer: protocol version, limits, version.
     #[must_use]
     pub fn welcome(&self) -> &Welcome {
         &self.welcome
@@ -689,6 +702,7 @@ impl Resume {
         }
     }
 
+    /// Reconnect with this backoff instead of `Backoff::default()`.
     #[must_use]
     pub fn with_backoff(mut self, b: Backoff) -> Self {
         self.backoff = b;

@@ -6,6 +6,7 @@ lint:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
     cargo clippy -p loop-core --all-targets --features failpoints -- -D warnings
+    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p loop-client -p loop-proto
 
 test:
     cargo nextest run --workspace --no-tests=pass

@@ -1,4 +1,5 @@
-//! `loop`: the command-line client and server entry point.
+//! `loop`: the command-line client and server entry point. Reference:
+//! docs/cli.md (every command and flag), docs/config.md (`serve`).
 
 mod client;
 mod profile;
