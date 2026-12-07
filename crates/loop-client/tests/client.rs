@@ -274,6 +274,29 @@ async fn flow_control_and_protocol_errors() {
         "free again after End"
     );
 
+    // Reserved flags must be 0.
+    let mut b = Request::Stats.encode(8);
+    b[5] = 1;
+    r.write_all(&b).await.unwrap();
+    assert!(
+        matches!(read(&mut r).await, Some((8, Response::Error(ref e))) if e.code == Code::InvalidArgument)
+    );
+    // Clients can't put events into a DLQ.
+    let id = loop_core::EventId {
+        shard: 0,
+        rev: 1,
+        idx: 0,
+    };
+    let add = Request::DlqApply {
+        name: "s".into(),
+        ids: vec![id],
+        action: loop_core::DlqAction::Add,
+    };
+    r.write_all(&add.encode(9)).await.unwrap();
+    assert!(
+        matches!(read(&mut r).await, Some((9, Response::Error(ref e))) if e.code == Code::InvalidArgument)
+    );
+
     // A frame over the limit is refused before reading it.
     r.write_all(&(u32::MAX).to_le_bytes()).await.unwrap();
     assert!(

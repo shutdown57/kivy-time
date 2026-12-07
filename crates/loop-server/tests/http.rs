@@ -1082,3 +1082,28 @@ fn reload_applies_only_live_settings() {
         assert_eq!(eff.storage.shards, 1);
     });
 }
+
+#[test]
+fn sub_stream_ends_after_its_sub_is_deleted() {
+    let s = server(|_| {});
+    assert_eq!(s.post("/v1/subs", &json!({"name": "d"})).status, 201);
+    let addr = s.addr;
+    let del = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        let mut c = TcpStream::connect(addr).unwrap();
+        c.write_all(b"DELETE /v1/subs/d HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut b = String::new();
+        c.read_to_string(&mut b).unwrap();
+        b
+    });
+    let t = Instant::now();
+    // The body ends: the last chunk of a chunked response.
+    let got = s.sse("/v1/subs/d/events", &[], Duration::from_secs(5), |g| {
+        g.ends_with("\r\n0\r\n\r\n")
+    });
+    assert!(del.join().unwrap().starts_with("HTTP/1.1 204"));
+    assert_eq!(got.matches("event: error").count(), 1, "{got}");
+    assert!(got.contains("NOT_FOUND"), "{got}");
+    assert!(t.elapsed() < Duration::from_secs(4), "the stream ended");
+}

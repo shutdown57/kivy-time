@@ -89,6 +89,16 @@ impl Store {
         }
     }
 
+    /// Frees a key whose request never finished (timed out, or the client
+    /// went away): a retry runs again rather than getting 409 forever.
+    pub fn abandon(&self, who: &str, key: &str) {
+        let mut g = self.map.lock().expect("idem");
+        let k = (who.to_owned(), key.to_owned());
+        if matches!(g.0.get(&k), Some(Slot::Busy { .. })) {
+            g.0.remove(&k);
+        }
+    }
+
     /// Keeps the response (server errors are not kept: a retry may succeed).
     pub fn finish(&self, who: &str, key: &str, status: u16, body: String) {
         let mut g = self.map.lock().expect("idem");
@@ -132,6 +142,14 @@ mod tests {
         assert_eq!(s.begin("t", "e", "h"), Begin::New);
         s.finish("t", "e", 503, String::new());
         assert_eq!(s.begin("t", "e", "h"), Begin::New, "5xx not kept");
+        s.abandon("t", "e");
+        assert_eq!(s.begin("t", "e", "h"), Begin::New, "abandoned: free again");
+        s.finish("t", "e", 200, String::new());
+        s.abandon("t", "e");
+        assert!(
+            matches!(s.begin("t", "e", "h"), Begin::Replay { .. }),
+            "a kept response stays"
+        );
         let short = Store::new(Duration::ZERO);
         short.begin("t", "k", "h");
         short.finish("t", "k", 200, String::new());

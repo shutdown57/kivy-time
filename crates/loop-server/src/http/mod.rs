@@ -205,6 +205,34 @@ fn finish(mut doc: utoipa::openapi::OpenApi) -> utoipa::openapi::OpenApi {
                 .build(),
         )
         .build();
+    // Aliases serve the same handler: same operation.
+    for (alias, of) in [
+        ("/livez", "/health"),
+        ("/readyz", "/ready"),
+        ("/v1/admin/compact", "/v1/admin/snapshot"),
+    ] {
+        if let Some(item) = doc.paths.paths.get(of).cloned() {
+            doc.paths.paths.insert(alias.into(), item);
+        }
+    }
+    {
+        use utoipa::openapi::HttpMethod;
+        use utoipa::openapi::path::OperationBuilder;
+        let op = OperationBuilder::new()
+            .tag("health")
+            .summary(Some("This OpenAPI document."))
+            .response(
+                "200",
+                ResponseBuilder::new()
+                    .description("OpenAPI 3.1")
+                    .content("application/json", ContentBuilder::new().build())
+                    .build(),
+            )
+            .security(SecurityRequirement::default())
+            .build();
+        doc.paths
+            .add_path_operation("/v1/openapi.json", vec![HttpMethod::Get], op);
+    }
     for item in doc.paths.paths.values_mut() {
         for op in [
             &mut item.get,

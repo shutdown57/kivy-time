@@ -118,5 +118,6 @@ pub struct Problem {
     detail: String,
     /// Stable error code, e.g. `NOT_FOUND`, `CONFLICT` (docs/protocol.md).
     code: String,
-    request_id: String,
+    /// The request's `X-Request-Id`; absent in `error` events of a stream.
+    request_id: Option<String>,
 }

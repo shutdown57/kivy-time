@@ -32,7 +32,7 @@ pub fn origin_ok(st: &St, h: &HeaderMap) -> bool {
         .any(|a| a == "*" || a.eq_ignore_ascii_case(o))
 }
 
-#[utoipa::path(get, path = "/v1/ws", tag = "events", summary = "Watch due events over a WebSocket.", params(Opts, WatchQ), responses((status = 101, description = "WebSocket: JSON `due`, `lagged`, `reset` messages")))]
+#[utoipa::path(get, path = "/v1/ws", tag = "events", summary = "Watch due events over a WebSocket.", params(("ticket" = Option<String>, Query, description = "Single-use ticket from `POST /v1/tickets`, for browsers that can't send `Authorization`"), Opts, WatchQ), responses((status = 101, description = "WebSocket: JSON `due`, `lagged`, `reset` messages")))]
 pub async fn ws(
     State(st): State<St>,
     Extension(p): Extension<Principal>,

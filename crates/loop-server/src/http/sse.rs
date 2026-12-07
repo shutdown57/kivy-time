@@ -87,7 +87,7 @@ pub struct WatchQ {
 
 /// `GET /v1/watch?filter=` : `due` events (`id:` = resume cursor), `lagged`,
 /// `reset` (history trimmed past the cursor: resuming from now).
-#[utoipa::path(get, path = "/v1/watch", tag = "events", summary = "Watch due events (SSE).", params(Opts, WatchQ, ("Last-Event-ID" = Option<String>, Header, description = "Resume after this cursor")), responses((status = 200, description = "`due`, `lagged` and `reset` events", body = String, content_type = "text/event-stream")))]
+#[utoipa::path(get, path = "/v1/watch", tag = "events", summary = "Watch due events (SSE).", params(("ticket" = Option<String>, Query, description = "Single-use ticket from `POST /v1/tickets`, for browsers that can't send `Authorization`"), Opts, WatchQ, ("Last-Event-ID" = Option<String>, Header, description = "Resume after this cursor")), responses((status = 200, description = "`due`, `lagged` and `reset` events", body = String, content_type = "text/event-stream")))]
 async fn watch(
     State(st): State<St>,
     Extension(p): Extension<Principal>,
@@ -144,7 +144,7 @@ struct SubQ {
 
 /// `GET /v1/subs/{name}/events`: the subscription's events as `due`
 /// (`id:` = event id; ack each with `POST /v1/subs/{name}/ack`).
-#[utoipa::path(get, path = "/v1/subs/{name}/events", tag = "events", summary = "A subscription's events (SSE).", params(("name" = String, Path, description = "Subscription name"), Opts, SubQ), responses((status = 200, description = "`due` events", body = String, content_type = "text/event-stream")))]
+#[utoipa::path(get, path = "/v1/subs/{name}/events", tag = "events", summary = "A subscription's events (SSE).", params(("ticket" = Option<String>, Query, description = "Single-use ticket from `POST /v1/tickets`, for browsers that can't send `Authorization`"), ("name" = String, Path, description = "Subscription name"), Opts, SubQ), responses((status = 200, description = "`due` events", body = String, content_type = "text/event-stream")))]
 async fn sub_events(
     State(st): State<St>,
     Extension(p): Extension<Principal>,
@@ -158,11 +158,13 @@ async fn sub_events(
     let consumer = q.consumer.unwrap_or_else(|| "sse".into());
     let (st2, name) = (st.clone(), Arc::<str>::from(name));
     let buf: VecDeque<Arc<Event>> = VecDeque::new();
-    let s = stream::unfold((buf, slot), move |(mut buf, slot)| {
+    // An error (the subscription was deleted, a shard stopped) is sent as one
+    // `error` event, then the stream ends; the client reconnects if it wants.
+    let s = stream::unfold((buf, slot, false), move |(mut buf, slot, failed)| {
         let (st, name, consumer, out) = (st2.clone(), name.clone(), consumer.clone(), out.clone());
         async move {
             while buf.is_empty() {
-                if st.stopping() {
+                if failed || st.stopping() {
                     return None;
                 }
                 match fetch_wait(&st, &name, &consumer, 100, Duration::from_secs(1)).await {
@@ -171,12 +173,12 @@ async fn sub_events(
                         let ev = SseEvent::default()
                             .event("error")
                             .data(e.body().to_string());
-                        return Some((Ok(ev), (buf, slot)));
+                        return Some((Ok(ev), (buf, slot, true)));
                     }
                 }
             }
             let e = buf.pop_front()?;
-            Some((Ok(due(&out, &e, e.id.to_string())), (buf, slot)))
+            Some((Ok(due(&out, &e, e.id.to_string())), (buf, slot, failed)))
         }
     });
     Ok(respond(&st, s))

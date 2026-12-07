@@ -97,6 +97,7 @@ async fn conn<S: AsyncRead + AsyncWrite + Unpin>(
     peer: SocketAddr,
     mut stop: watch::Receiver<bool>,
 ) {
+    let tokens_gen = srv.st.tokens.generation();
     let who = srv.st.tokens.check(None).ok().map(|p| (p, None));
     let mut c = Conn {
         srv: srv.clone(),
@@ -106,6 +107,7 @@ async fn conn<S: AsyncRead + AsyncWrite + Unpin>(
         name: None,
         lib: (None, None),
         who,
+        tokens_gen,
         subs: pubsub::Subs::default(),
     };
     let mut buf: Vec<u8> = Vec::with_capacity(16 << 10);
@@ -131,6 +133,7 @@ async fn conn<S: AsyncRead + AsyncWrite + Unpin>(
                         tracing::warn!(%peer, "resp: HTTP request on the Redis port; closing");
                         return;
                     }
+                    c.refresh();
                     if let Some(p) = cmds::batchable(&c, &args) {
                         if batch.first().is_some_and(|b| b.durability != p.durability)
                             || batch.len() >= batch_max
@@ -175,6 +178,10 @@ async fn conn<S: AsyncRead + AsyncWrite + Unpin>(
                 Ok(_) => {}
             },
             Some(m) = c.subs.rx.recv() => {
+                c.refresh(); // a revoked login ends its subscriptions
+                if c.who.is_none() {
+                    continue;
+                }
                 let mut w = W { buf: Vec::new(), v3: c.v3 };
                 let Some(ev) = m.ev else {
                     // Fell behind the subscriber queue: disconnect, like Redis's

@@ -38,12 +38,44 @@
         ]
       }
     },
+    "/livez": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Liveness (also `/livez`).",
+        "operationId": "health",
+        "responses": {
+          "200": {
+            "description": "Alive",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "Error (RFC 9457)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
     "/metrics": {
       "get": {
         "tags": [
           "health"
         ],
-        "summary": "Prometheus metrics, when `[http] metrics_public` is on.",
+        "summary": "Prometheus metrics. Served only while `[metrics] enabled` and `[http] metrics_public` are on (the default); else 404.",
         "operationId": "metrics",
         "responses": {
           "200": {
@@ -112,6 +144,46 @@
         ]
       }
     },
+    "/readyz": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Readiness (also `/readyz`).",
+        "operationId": "ready",
+        "responses": {
+          "200": {
+            "description": "Ready",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "503": {
+            "description": "Shutting down",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "Error (RFC 9457)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
     "/v1/admin/backup": {
       "post": {
         "tags": [
@@ -132,6 +204,35 @@
         "responses": {
           "200": {
             "description": "BACKUP.json",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "Error (RFC 9457)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/admin/compact": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Snapshot every shard (also `/v1/admin/compact`).",
+        "operationId": "admin_snapshot",
+        "responses": {
+          "200": {
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {}
@@ -279,8 +380,8 @@
         "summary": "Reload the config (SIGHUP).",
         "operationId": "admin_reload",
         "responses": {
-          "200": {
-            "description": "OK",
+          "202": {
+            "description": "`{reloading: true}`; the reload runs in the background",
             "content": {
               "application/json": {
                 "schema": {}
@@ -369,6 +470,7 @@
           {
             "name": "time_format",
             "in": "query",
+            "description": "How times are written in the response (`rfc3339`, `ns`, …; docs/formats.md). Default `rfc3339`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -377,30 +479,7 @@
           {
             "name": "tz",
             "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "durability",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "from",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "to",
-            "in": "query",
+            "description": "IANA zone for civil times in and out. Default `[time] default_tz`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -409,6 +488,7 @@
           {
             "name": "t",
             "in": "query",
+            "description": "A time; its precision is the span (`2026-12-06` = that whole day).",
             "required": false,
             "schema": {
               "type": "string"
@@ -417,42 +497,18 @@
           {
             "name": "limit",
             "in": "query",
+            "description": "Page size, default 100, at most `[limits] list_max`.",
             "required": false,
             "schema": {
               "type": "integer",
               "format": "int32",
               "minimum": 0
-            }
-          },
-          {
-            "name": "reverse",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "boolean"
             }
           },
           {
             "name": "cursor",
             "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "n",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int32",
-              "minimum": 0
-            }
-          },
-          {
-            "name": "prefix",
-            "in": "query",
+            "description": "`next_cursor` of the previous page.",
             "required": false,
             "schema": {
               "type": "string"
@@ -492,6 +548,7 @@
           {
             "name": "time_format",
             "in": "query",
+            "description": "How times are written in the response (`rfc3339`, `ns`, …; docs/formats.md). Default `rfc3339`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -500,6 +557,7 @@
           {
             "name": "tz",
             "in": "query",
+            "description": "IANA zone for civil times in and out. Default `[time] default_tz`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -508,6 +566,7 @@
           {
             "name": "durability",
             "in": "query",
+            "description": "Writes only: `async`, `group` or `sync`. Default `[durability] default`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -567,48 +626,9 @@
         "operationId": "list_keys",
         "parameters": [
           {
-            "name": "time_format",
+            "name": "prefix",
             "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "tz",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "durability",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "from",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "to",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "t",
-            "in": "query",
+            "description": "Only keys starting with this.",
             "required": false,
             "schema": {
               "type": "string"
@@ -617,42 +637,18 @@
           {
             "name": "limit",
             "in": "query",
+            "description": "Page size, default 100, at most `[limits] list_max`.",
             "required": false,
             "schema": {
               "type": "integer",
               "format": "int32",
               "minimum": 0
-            }
-          },
-          {
-            "name": "reverse",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "boolean"
             }
           },
           {
             "name": "cursor",
             "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "n",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int32",
-              "minimum": 0
-            }
-          },
-          {
-            "name": "prefix",
-            "in": "query",
+            "description": "`next_cursor` of the previous page.",
             "required": false,
             "schema": {
               "type": "string"
@@ -690,6 +686,7 @@
           {
             "name": "time_format",
             "in": "query",
+            "description": "How times are written in the response (`rfc3339`, `ns`, …; docs/formats.md). Default `rfc3339`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -698,6 +695,7 @@
           {
             "name": "tz",
             "in": "query",
+            "description": "IANA zone for civil times in and out. Default `[time] default_tz`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -706,6 +704,7 @@
           {
             "name": "durability",
             "in": "query",
+            "description": "Writes only: `async`, `group` or `sync`. Default `[durability] default`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -803,6 +802,7 @@
           {
             "name": "time_format",
             "in": "query",
+            "description": "How times are written in the response (`rfc3339`, `ns`, …; docs/formats.md). Default `rfc3339`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -811,14 +811,7 @@
           {
             "name": "tz",
             "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "durability",
-            "in": "query",
+            "description": "IANA zone for civil times in and out. Default `[time] default_tz`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -865,6 +858,7 @@
           {
             "name": "time_format",
             "in": "query",
+            "description": "How times are written in the response (`rfc3339`, `ns`, …; docs/formats.md). Default `rfc3339`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -873,6 +867,7 @@
           {
             "name": "tz",
             "in": "query",
+            "description": "IANA zone for civil times in and out. Default `[time] default_tz`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -881,6 +876,7 @@
           {
             "name": "durability",
             "in": "query",
+            "description": "Writes only: `async`, `group` or `sync`. Default `[durability] default`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -971,6 +967,7 @@
           {
             "name": "time_format",
             "in": "query",
+            "description": "How times are written in the response (`rfc3339`, `ns`, …; docs/formats.md). Default `rfc3339`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -979,6 +976,7 @@
           {
             "name": "tz",
             "in": "query",
+            "description": "IANA zone for civil times in and out. Default `[time] default_tz`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -987,6 +985,7 @@
           {
             "name": "durability",
             "in": "query",
+            "description": "Writes only: `async`, `group` or `sync`. Default `[durability] default`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -995,7 +994,7 @@
           {
             "name": "If-Match",
             "in": "header",
-            "description": "Compare-and-set on mod_rev",
+            "description": "Delete only if the key's ETag (mod_rev) still matches",
             "required": false,
             "schema": {
               "type": [
@@ -1008,6 +1007,26 @@
         "responses": {
           "204": {
             "description": "Deleted"
+          },
+          "404": {
+            "description": "No such key",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match did not match",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "default": {
             "description": "Error (RFC 9457)",
@@ -1042,6 +1061,7 @@
           {
             "name": "time_format",
             "in": "query",
+            "description": "How times are written in the response (`rfc3339`, `ns`, …; docs/formats.md). Default `rfc3339`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1050,6 +1070,7 @@
           {
             "name": "tz",
             "in": "query",
+            "description": "IANA zone for civil times in and out. Default `[time] default_tz`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1058,6 +1079,7 @@
           {
             "name": "durability",
             "in": "query",
+            "description": "Writes only: `async`, `group` or `sync`. Default `[durability] default`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1116,6 +1138,7 @@
           {
             "name": "time_format",
             "in": "query",
+            "description": "How times are written in the response (`rfc3339`, `ns`, …; docs/formats.md). Default `rfc3339`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1124,14 +1147,7 @@
           {
             "name": "tz",
             "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "durability",
-            "in": "query",
+            "description": "IANA zone for civil times in and out. Default `[time] default_tz`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1140,6 +1156,7 @@
           {
             "name": "from",
             "in": "query",
+            "description": "Only entries at or after this time.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1148,14 +1165,7 @@
           {
             "name": "to",
             "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "t",
-            "in": "query",
+            "description": "Only entries before this time.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1164,6 +1174,7 @@
           {
             "name": "limit",
             "in": "query",
+            "description": "Page size, default 100, at most `[limits] list_max`.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -1174,6 +1185,7 @@
           {
             "name": "reverse",
             "in": "query",
+            "description": "Newest first.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -1182,24 +1194,7 @@
           {
             "name": "cursor",
             "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "n",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int32",
-              "minimum": 0
-            }
-          },
-          {
-            "name": "prefix",
-            "in": "query",
+            "description": "`next_cursor` of the previous page.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1246,6 +1241,7 @@
           {
             "name": "time_format",
             "in": "query",
+            "description": "How times are written in the response (`rfc3339`, `ns`, …; docs/formats.md). Default `rfc3339`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1254,6 +1250,7 @@
           {
             "name": "tz",
             "in": "query",
+            "description": "IANA zone for civil times in and out. Default `[time] default_tz`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1262,6 +1259,7 @@
           {
             "name": "durability",
             "in": "query",
+            "description": "Writes only: `async`, `group` or `sync`. Default `[durability] default`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1329,6 +1327,7 @@
           {
             "name": "time_format",
             "in": "query",
+            "description": "How times are written in the response (`rfc3339`, `ns`, …; docs/formats.md). Default `rfc3339`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1337,6 +1336,7 @@
           {
             "name": "tz",
             "in": "query",
+            "description": "IANA zone for civil times in and out. Default `[time] default_tz`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1345,6 +1345,7 @@
           {
             "name": "durability",
             "in": "query",
+            "description": "Writes only: `async`, `group` or `sync`. Default `[durability] default`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1379,6 +1380,7 @@
           {
             "name": "time_format",
             "in": "query",
+            "description": "How times are written in the response (`rfc3339`, `ns`, …; docs/formats.md). Default `rfc3339`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1387,64 +1389,7 @@
           {
             "name": "tz",
             "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "durability",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "from",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "to",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "t",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int32",
-              "minimum": 0
-            }
-          },
-          {
-            "name": "reverse",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "boolean"
-            }
-          },
-          {
-            "name": "cursor",
-            "in": "query",
+            "description": "IANA zone for civil times in and out. Default `[time] default_tz`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1453,19 +1398,12 @@
           {
             "name": "n",
             "in": "query",
+            "description": "How many, default 10, at most `[limits] list_max`.",
             "required": false,
             "schema": {
               "type": "integer",
               "format": "int32",
               "minimum": 0
-            }
-          },
-          {
-            "name": "prefix",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
             }
           }
         ],
@@ -1491,6 +1429,35 @@
         }
       }
     },
+    "/v1/openapi.json": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "This OpenAPI document.",
+        "responses": {
+          "200": {
+            "description": "OpenAPI 3.1",
+            "content": {
+              "application/json": {}
+            }
+          },
+          "default": {
+            "description": "Error (RFC 9457)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
     "/v1/range": {
       "get": {
         "tags": [
@@ -1502,6 +1469,7 @@
           {
             "name": "time_format",
             "in": "query",
+            "description": "How times are written in the response (`rfc3339`, `ns`, …; docs/formats.md). Default `rfc3339`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1510,14 +1478,7 @@
           {
             "name": "tz",
             "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "durability",
-            "in": "query",
+            "description": "IANA zone for civil times in and out. Default `[time] default_tz`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1526,6 +1487,7 @@
           {
             "name": "from",
             "in": "query",
+            "description": "Start, inclusive.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1534,14 +1496,7 @@
           {
             "name": "to",
             "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "t",
-            "in": "query",
+            "description": "End, exclusive.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1550,42 +1505,18 @@
           {
             "name": "limit",
             "in": "query",
+            "description": "Page size, default 100, at most `[limits] list_max`.",
             "required": false,
             "schema": {
               "type": "integer",
               "format": "int32",
               "minimum": 0
-            }
-          },
-          {
-            "name": "reverse",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "boolean"
             }
           },
           {
             "name": "cursor",
             "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "n",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int32",
-              "minimum": 0
-            }
-          },
-          {
-            "name": "prefix",
-            "in": "query",
+            "description": "`next_cursor` of the previous page.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1648,6 +1579,26 @@
         ],
         "summary": "Create a durable subscription.",
         "operationId": "sub_create",
+        "parameters": [
+          {
+            "name": "time_format",
+            "in": "query",
+            "description": "How times are written in the response (`rfc3339`, `ns`, …; docs/formats.md). Default `rfc3339`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tz",
+            "in": "query",
+            "description": "IANA zone for civil times in and out. Default `[time] default_tz`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -1823,6 +1774,7 @@
           {
             "name": "time_format",
             "in": "query",
+            "description": "How times are written in the response (`rfc3339`, `ns`, …; docs/formats.md). Default `rfc3339`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1831,14 +1783,7 @@
           {
             "name": "tz",
             "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "durability",
-            "in": "query",
+            "description": "IANA zone for civil times in and out. Default `[time] default_tz`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1897,6 +1842,7 @@
           {
             "name": "time_format",
             "in": "query",
+            "description": "How times are written in the response (`rfc3339`, `ns`, …; docs/formats.md). Default `rfc3339`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1905,14 +1851,7 @@
           {
             "name": "tz",
             "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "durability",
-            "in": "query",
+            "description": "IANA zone for civil times in and out. Default `[time] default_tz`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1998,6 +1937,15 @@
         "operationId": "sub_events",
         "parameters": [
           {
+            "name": "ticket",
+            "in": "query",
+            "description": "Single-use ticket from `POST /v1/tickets`, for browsers that can't send `Authorization`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "name",
             "in": "path",
             "description": "Subscription name",
@@ -2009,6 +1957,7 @@
           {
             "name": "time_format",
             "in": "query",
+            "description": "How times are written in the response (`rfc3339`, `ns`, …; docs/formats.md). Default `rfc3339`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -2017,6 +1966,7 @@
           {
             "name": "tz",
             "in": "query",
+            "description": "IANA zone for civil times in and out. Default `[time] default_tz`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -2025,6 +1975,7 @@
           {
             "name": "durability",
             "in": "query",
+            "description": "Writes only: `async`, `group` or `sync`. Default `[durability] default`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -2133,6 +2084,7 @@
           {
             "name": "time_format",
             "in": "query",
+            "description": "How times are written in the response (`rfc3339`, `ns`, …; docs/formats.md). Default `rfc3339`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -2141,14 +2093,7 @@
           {
             "name": "tz",
             "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "durability",
-            "in": "query",
+            "description": "IANA zone for civil times in and out. Default `[time] default_tz`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -2227,6 +2172,7 @@
           {
             "name": "time_format",
             "in": "query",
+            "description": "How times are written in the response (`rfc3339`, `ns`, …; docs/formats.md). Default `rfc3339`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -2235,14 +2181,7 @@
           {
             "name": "tz",
             "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "durability",
-            "in": "query",
+            "description": "IANA zone for civil times in and out. Default `[time] default_tz`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -2298,6 +2237,7 @@
           {
             "name": "time_format",
             "in": "query",
+            "description": "How times are written in the response (`rfc3339`, `ns`, …; docs/formats.md). Default `rfc3339`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -2306,6 +2246,7 @@
           {
             "name": "tz",
             "in": "query",
+            "description": "IANA zone for civil times in and out. Default `[time] default_tz`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -2314,6 +2255,7 @@
           {
             "name": "durability",
             "in": "query",
+            "description": "Writes only: `async`, `group` or `sync`. Default `[durability] default`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -2373,8 +2315,18 @@
         "operationId": "watch",
         "parameters": [
           {
+            "name": "ticket",
+            "in": "query",
+            "description": "Single-use ticket from `POST /v1/tickets`, for browsers that can't send `Authorization`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "time_format",
             "in": "query",
+            "description": "How times are written in the response (`rfc3339`, `ns`, …; docs/formats.md). Default `rfc3339`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -2383,6 +2335,7 @@
           {
             "name": "tz",
             "in": "query",
+            "description": "IANA zone for civil times in and out. Default `[time] default_tz`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -2391,6 +2344,7 @@
           {
             "name": "durability",
             "in": "query",
+            "description": "Writes only: `async`, `group` or `sync`. Default `[durability] default`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -2459,8 +2413,18 @@
         "operationId": "ws",
         "parameters": [
           {
+            "name": "ticket",
+            "in": "query",
+            "description": "Single-use ticket from `POST /v1/tickets`, for browsers that can't send `Authorization`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "time_format",
             "in": "query",
+            "description": "How times are written in the response (`rfc3339`, `ns`, …; docs/formats.md). Default `rfc3339`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -2469,6 +2433,7 @@
           {
             "name": "tz",
             "in": "query",
+            "description": "IANA zone for civil times in and out. Default `[time] default_tz`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -2477,6 +2442,7 @@
           {
             "name": "durability",
             "in": "query",
+            "description": "Writes only: `async`, `group` or `sync`. Default `[durability] default`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -2711,8 +2677,7 @@
           "title",
           "status",
           "detail",
-          "code",
-          "request_id"
+          "code"
         ],
         "properties": {
           "code": {
@@ -2723,7 +2688,11 @@
             "type": "string"
           },
           "request_id": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The request's `X-Request-Id`; absent in `error` events of a stream."
           },
           "status": {
             "type": "integer",

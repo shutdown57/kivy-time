@@ -274,6 +274,14 @@ async fn conn(
             }
         };
         let id = f.req_id;
+        if f.flags != 0 {
+            let e = WireError::new(
+                Code::InvalidArgument,
+                "frame flags are reserved and must be 0",
+            );
+            let _ = tx.send(Response::Error(e).encode(id)).await;
+            continue;
+        }
         let req = match Request::decode(&f) {
             Ok(r) => r,
             Err(e) => {
@@ -539,6 +547,14 @@ async fn handle(ctx: &Ctx, id: u32, req: Request, tx: &Tx, credit: Option<Arc<Se
             max,
         } => Response::Events(db.claim(&name, &consumer, min_idle, lim(max))),
         Request::Dlq { name } => Response::Events(db.dlq(&name)),
+        // Events reach the DLQ only by running out of deliveries.
+        Request::DlqApply {
+            action: loop_core::DlqAction::Add,
+            ..
+        } => Response::Error(WireError::new(
+            Code::InvalidArgument,
+            "DlqApply: only replay (1) and purge (2); events reach the DLQ after max_deliveries",
+        )),
         Request::DlqApply { name, ids, action } => db
             .dlq_apply(&name, &ids, action)
             .await

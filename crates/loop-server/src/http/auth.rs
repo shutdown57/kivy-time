@@ -40,6 +40,19 @@ impl Principal {
             .map(|(_, p)| p.as_deref())
     }
 
+    /// The key prefixes this caller may read, none covering another; `None`
+    /// when it may read every key.
+    #[must_use]
+    pub fn read_prefixes(&self) -> Option<Vec<&str>> {
+        let mut ps: Vec<&str> = Vec::new();
+        for p in self.grants(Need::Read) {
+            ps.push(p?);
+        }
+        ps.sort_unstable();
+        ps.dedup_by(|b, a| b.starts_with(*a)); // `a` sorts first and covers `b`
+        Some(ps)
+    }
+
     /// Allowed on this key.
     #[must_use]
     pub fn can(&self, need: Need, key: &str) -> bool {
@@ -113,6 +126,8 @@ struct Entry {
 pub struct Tokens {
     list: arc_swap::ArcSwap<Vec<Entry>>,
     buckets: Mutex<HashMap<Arc<str>, (f64, Instant)>>,
+    /// Bumped by every `set`: long-lived logins (RESP) check it per command.
+    generation: std::sync::atomic::AtomicU64,
 }
 
 impl Tokens {
@@ -157,6 +172,14 @@ impl Tokens {
             })
             .collect();
         self.list.store(Arc::new(list));
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Changes whenever the token list is replaced.
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// The caller of a request with this `Authorization` header.

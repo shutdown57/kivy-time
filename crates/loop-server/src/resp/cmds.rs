@@ -37,6 +37,8 @@ pub struct Conn {
     pub lib: (Option<String>, Option<String>),
     /// `None` until authenticated; the token goes to routed commands.
     pub who: Option<(Principal, Option<String>)>,
+    /// `Tokens::generation` when `who` was last checked.
+    pub tokens_gen: u64,
     pub subs: Subs,
 }
 
@@ -761,6 +763,26 @@ impl Conn {
             .ok_or_else(|| ApiError::new(Code::Unauthenticated, "Authentication required."))
     }
 
+    /// After a reload changed the tokens, checks this connection's login
+    /// again: a removed token (or tokens added while it was anonymous) loses
+    /// access, and its pub/sub subscriptions end.
+    pub fn refresh(&mut self) {
+        let tokens = &self.srv.st.tokens;
+        let g = tokens.generation();
+        if g == self.tokens_gen {
+            return;
+        }
+        self.tokens_gen = g;
+        let Some((_, tok)) = self.who.take() else {
+            return;
+        };
+        let header = tok.as_ref().map(|t| format!("Bearer {t}"));
+        match tokens.check(header.as_deref()) {
+            Ok(p) => self.who = Some((p, tok)),
+            Err(_) => self.subs.clear(),
+        }
+    }
+
     /// `AUTH [user] token`: the user name is ignored; the token decides.
     fn auth(&mut self, token: &[u8]) -> R<()> {
         let t = utf8(token)?;
@@ -777,8 +799,24 @@ impl Conn {
                 ),
             })?;
         self.who = Some((p, Some(t)));
+        self.tokens_gen = self.srv.st.tokens.generation();
         Ok(())
     }
+}
+
+/// Keys the caller may read (`DBSIZE`, `ZCARD`, `INFO` keyspace).
+// ponytail: a scoped token counts by listing its prefixes; keep a per-prefix
+// counter if scoped tokens over millions of keys call this often.
+fn visible_keys(st: &St, p: &Principal) -> i64 {
+    let v = st.db.view();
+    let n = match p.read_prefixes() {
+        None => v.stats().keys,
+        Some(ps) => ps
+            .iter()
+            .map(|pre| v.keys(pre, None, usize::MAX).items.len())
+            .sum(),
+    };
+    i64::try_from(n).unwrap_or(i64::MAX)
 }
 
 // ---- dispatch ----
@@ -941,6 +979,7 @@ async fn dispatch(c: &mut Conn, name: &str, a: &[Vec<u8>], w: &mut W) -> R<Flow>
             w.v3 = false;
             c.name = None;
             c.who = st.tokens.check(None).ok().map(|p| (p, None));
+            c.tokens_gen = st.tokens.generation();
             w.simple("RESET");
         }
         "SELECT" => match a {
@@ -949,13 +988,13 @@ async fn dispatch(c: &mut Conn, name: &str, a: &[Vec<u8>], w: &mut W) -> R<Flow>
             _ => return Err(wrong_args(name)),
         },
         "INFO" => {
-            let s = st.db.view().stats();
+            let keys = visible_keys(&st, c.principal()?);
             let up = st.started.elapsed().as_secs();
             let text = format!(
                 "# Server\r\nredis_version:7.4.0\r\nloop_version:{}\r\nredis_mode:standalone\r\nuptime_in_seconds:{up}\r\n\r\n# Clients\r\nconnected_clients:{}\r\n\r\n# Memory\r\nused_memory:0\r\n\r\n# Persistence\r\nloading:0\r\n\r\n# Keyspace\r\ndb0:keys={},expires=0\r\n",
                 env!("CARGO_PKG_VERSION"),
                 CLIENTS.load(Ordering::Relaxed),
-                s.keys
+                keys
             );
             w.bulk(text.as_bytes());
         }
@@ -1002,7 +1041,7 @@ async fn dispatch(c: &mut Conn, name: &str, a: &[Vec<u8>], w: &mut W) -> R<Flow>
                 ));
             }
         },
-        "DBSIZE" => w.int(i64::try_from(st.db.view().stats().keys).unwrap_or(i64::MAX)),
+        "DBSIZE" => w.int(visible_keys(&st, c.principal()?)),
         "TIME" => {
             let now = Nanos::now().0;
             w.arr(2);
@@ -1380,7 +1419,7 @@ async fn compat(c: &mut Conn, name: &str, a: &[Vec<u8>], w: &mut W) -> R<()> {
         "ZCARD" => {
             let [z] = a else { return Err(wrong_args(name)) };
             zset(z)?;
-            w.int(i64::try_from(view.stats().keys).unwrap_or(i64::MAX));
+            w.int(visible_keys(&st, c.principal()?));
         }
         "ZRANGEBYSCORE" | "ZRANGE" => {
             let [z, min, max, rest @ ..] = a else {

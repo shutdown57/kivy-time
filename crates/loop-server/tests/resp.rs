@@ -15,6 +15,7 @@ use tokio::sync::watch;
 struct Server {
     rt: tokio::runtime::Runtime,
     addr: SocketAddr,
+    app: http::St,
     _stop: watch::Sender<bool>,
     _dir: tempfile::TempDir,
 }
@@ -31,7 +32,7 @@ fn server(tweak: impl FnOnce(&mut Config)) -> Server {
         .build()
         .unwrap();
     let (stop, rx) = watch::channel(false);
-    let addr = rt.block_on(async {
+    let (addr, app) = rt.block_on(async {
         let c = cfg.clone();
         let db = Arc::new(
             tokio::task::spawn_blocking(move || {
@@ -45,12 +46,18 @@ fn server(tweak: impl FnOnce(&mut Config)) -> Server {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
         let app = http::App::new(db, &cfg, rx.clone(), None).unwrap();
-        tokio::spawn(loop_server::resp::run(l, app, rx, Duration::from_secs(1)));
-        addr
+        tokio::spawn(loop_server::resp::run(
+            l,
+            app.clone(),
+            rx,
+            Duration::from_secs(1),
+        ));
+        (addr, app)
     });
     Server {
         rt,
         addr,
+        app,
         _stop: stop,
         _dir: dir,
     }
@@ -952,4 +959,51 @@ fn time_optional_and_add() {
         .query::<V>(&mut c)
         .unwrap_err();
     assert!(e.to_string().contains("relative"), "{e}");
+}
+
+#[test]
+fn scoped_counts_and_token_reload() {
+    let (admin, ca) = token("admin", &["admin"]);
+    let (ro, cr) = token("ro", &["read:a/"]);
+    let mut cfg = Config::default();
+    cfg.auth.tokens = vec![ca.clone(), cr];
+    let s = server(|c| c.auth.tokens.clone_from(&cfg.auth.tokens));
+    let mut a = Raw::new(s.addr);
+    assert_eq!(a.cmd(&["AUTH", &admin]), "+OK\r\n");
+    for k in ["a/1", "a/2", "b/1"] {
+        assert!(a.cmd(&["LOOP.SET", k, "+1h"]).starts_with('*'), "{k}");
+    }
+    let mut r = Raw::new(s.addr);
+    assert_eq!(r.cmd(&["AUTH", &ro]), "+OK\r\n");
+    let mut sub = Raw::new(s.addr);
+    assert_eq!(sub.cmd(&["AUTH", &ro]), "+OK\r\n");
+    assert!(sub.cmd(&["SUBSCRIBE", "loop:due:a/x"]).ends_with(":1\r\n"));
+    assert_eq!(a.cmd(&["DBSIZE"]), ":3\r\n");
+    assert_eq!(r.cmd(&["DBSIZE"]), ":2\r\n", "only keys it can read");
+    assert_eq!(r.cmd(&["ZCARD", "loop:due"]), ":2\r\n");
+    assert!(r.cmd(&["INFO"]).contains("db0:keys=2,"));
+
+    // SIGHUP drops the `ro` token: its open connection loses access.
+    cfg.auth.tokens = vec![ca];
+    s.app.reload(&cfg);
+    assert!(r.cmd(&["GET", "a/1"]).starts_with("-NOAUTH"));
+    assert!(a.cmd(&["GET", "a/1"]).starts_with('$'), "admin stays");
+    // A listening-only subscriber gets nothing more either.
+    assert!(a.cmd(&["LOOP.SET", "a/x", &soon(20)]).starts_with('*'));
+    sub.r
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
+    let mut line = String::new();
+    assert!(
+        sub.r.read_line(&mut line).is_err() || line.is_empty(),
+        "revoked subscriber got {line:?}"
+    );
+
+    // Tokens added while a connection was anonymous: it must log in now.
+    let open = server(|_| {});
+    let mut n = Raw::new(open.addr);
+    assert_eq!(n.cmd(&["PING"]), "+PONG\r\n");
+    open.app.reload(&cfg);
+    assert!(n.cmd(&["PING"]).starts_with("-NOAUTH"));
 }
