@@ -417,12 +417,18 @@ impl Default for Limits {
 pub struct Time {
     /// IANA zone for civil times without an offset.
     pub default_tz: String,
+    /// Format of generated keys (value-only writes): any time format but `relative`.
+    pub key_format: String,
+    /// IANA zone generated keys are written in.
+    pub key_tz: String,
 }
 
 impl Default for Time {
     fn default() -> Self {
         Self {
             default_tz: "UTC".into(),
+            key_format: "rfc3339:9".into(),
+            key_tz: "UTC".into(),
         }
     }
 }
@@ -650,6 +656,17 @@ impl Config {
                 self.time.default_tz
             ));
         }
+        let key_tz = crate::input::zone(&self.time.key_tz)
+            .map_err(|e| ConfigError::Invalid(format!("time.key_tz: {e}")))?;
+        let now = loop_core::time::Nanos::now();
+        crate::input::key_format(&self.time.key_format)
+            .and_then(|f| crate::input::auto_key("", now, &f, &key_tz, 0))
+            .and_then(|k| {
+                (!k.is_empty() && !k.chars().any(char::is_control))
+                    .then_some(())
+                    .ok_or_else(|| format!("makes the key {k:?}"))
+            })
+            .map_err(|e| ConfigError::Invalid(format!("time.key_format: {e}")))?;
         if self.scheduler.spin_window_us > 50 {
             return bad(format!(
                 "scheduler.spin_window_us: {} is over the maximum of 50",

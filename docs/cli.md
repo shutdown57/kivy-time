@@ -35,6 +35,16 @@ Flags given on the command line override the profile, and the profile overrides 
 
 Times are printed with `--time-format`, in `--tz`. Numeric formats (`ns`, `ms`, `s`, ...) appear as JSON numbers. The CLI never prints colour, so `NO_COLOR` is always respected.
 
+## Writes without a time or a key
+
+- `set`, `append` and `cas` take TIME as optional: without it the entry is at now (the CLI's clock). A time that is already past is stored silently (no event) unless `--fire`.
+- `loop add [--prefix P] [--at TIME] [--value ...] [--fire] [--key-format F] [--key-tz Z]` writes under a new key made from the entry's time and prints that key. `--key-format`/`--key-tz` default to `[time] key_format`/`key_tz` from the config files this user sees. See [formats.md](formats.md#generated-keys).
+
+```sh
+loop add --prefix temp/ --float 21.5      # → temp/2026-12-07T09:51:03.123456789Z
+loop add --key-format ms --value up       # → 1796636463123
+```
+
 ## Completion
 
 ```sh
@@ -62,7 +72,7 @@ Only the sha256 is stored. The token is printed once; keep it safe. Scopes are `
 | `admin restore DIR [--data-dir X] [--engine E]` | stopped | Restores a backup into a new data directory, with either engine |
 | `admin backup DIR` | running | Backs up a consistent cut of every shard into a new directory (written by the server) |
 | `admin export [--prefix P] [--from T] [--to T]` | running | Writes every key's whole state to stdout as JSON lines |
-| `admin import FILE [--format jsonl\|csv] [--batch N]` | running | Loads `export` lines (each replaces its key) or CSV `key,time[,value]` (each a `set`); `-` reads stdin |
+| `admin import FILE [--format jsonl\|csv] [--batch N]` | running | Loads `export` lines (each replaces its key) or CSV `key,time[,value]` (each a `set`; an empty time is now); `-` reads stdin |
 | `admin flush` | running | Waits until every write so far is durable |
 | `admin snapshot` | running | Snapshots every shard now, then removes WAL segments that are no longer needed |
 | `admin stats` | running | Key, entry and pending counts |

@@ -121,6 +121,31 @@ const WRITE_OPTS: &Spec = &[
     ("CATCHUP", "catch_up", To::Body, Kind::Str),
 ];
 
+/// `LOOP.ADD`: the write options, `AT time` and how the key is generated.
+const ADD_OPTS: &Spec = &[
+    ("AT", "time", To::Body, Kind::Str),
+    ("PREFIX", "prefix", To::Query, Kind::Str),
+    ("KEYFORMAT", "key_format", To::Query, Kind::Str),
+    ("KEYTZ", "key_tz", To::Query, Kind::Str),
+    ("TYPE", "type", To::Body, Kind::Str),
+    ("FIRE", "fire", To::Body, Kind::Flag),
+    ("HISTORY", "history", To::Body, Kind::Flag),
+    ("MAXENTRIES", "max_entries", To::Body, Kind::Int),
+    ("MAXAGE", "max_age", To::Body, Kind::Str),
+    ("EVERY", "every", To::Body, Kind::Str),
+    ("SCHEDULE", "schedule", To::Body, Kind::Str),
+    ("COUNT", "count", To::Body, Kind::Int),
+    ("UNTIL", "until", To::Body, Kind::Str),
+    ("CATCHUP", "catch_up", To::Body, Kind::Str),
+];
+
+/// Whether `a` names a write option, so a `[time]` before it was left out.
+fn is_write_opt(a: &[u8]) -> bool {
+    let n = upper(a);
+    matches!(n.as_str(), "VALUE" | "TZ" | "TIMEFORMAT" | "DURABILITY")
+        || WRITE_OPTS.iter().any(|s| s.0 == n)
+}
+
 /// Parsed options: body fields, query parameters, and `VALUE` raw bytes.
 #[derive(Default)]
 struct Parsed {
@@ -209,19 +234,32 @@ fn value_json(raw: &[u8], ty: Option<&str>) -> R<J> {
     })
 }
 
-/// `key time [VALUE v] [TYPE t] ...` → the HTTP write body.
+/// `key [time] [VALUE v] [TYPE t] ...` → the HTTP write body. Without a
+/// time (the next argument is an option, or there is none) it is now.
 fn write_body(args: &[Vec<u8>], name: &str) -> R<(String, Parsed)> {
-    let [key, time, rest @ ..] = args else {
+    let [key, rest @ ..] = args else {
         return Err(wrong_args(name));
     };
+    let (time, rest) = match rest {
+        [t, r @ ..] if !is_write_opt(t) => (Some(t), r),
+        _ => (None, rest),
+    };
     let mut p = options(rest, WRITE_OPTS, true)?;
-    p.body.insert("time".into(), J::String(utf8(time)?));
+    if let Some(t) = time {
+        p.body.insert("time".into(), J::String(utf8(t)?));
+    }
+    take_value(&mut p)?;
+    Ok((utf8(key)?, p))
+}
+
+/// Moves `VALUE` into the body as the JSON its `TYPE` calls for.
+fn take_value(p: &mut Parsed) -> R<()> {
     if let Some(v) = p.value.take() {
         let ty = p.body.get("type").and_then(J::as_str).map(str::to_owned);
         p.body
             .insert("value".into(), value_json(&v, ty.as_deref())?);
     }
-    Ok((utf8(key)?, p))
+    Ok(())
 }
 
 /// The `WriteBody` that `batchable` builds for `LOOP.SET args...` (no auth,
@@ -521,6 +559,7 @@ pub const NAMES: &[&str] = &[
     "LOOP.SET",
     "LOOP.APPEND",
     "LOOP.CAS",
+    "LOOP.ADD",
     "LOOP.GET",
     "LOOP.HISTORY",
     "LOOP.DEL",
@@ -641,7 +680,25 @@ impl Conn {
         Ok(())
     }
 
-    /// `LOOP.CAS key mod_rev time [write options]`: `mod_rev` 0 = create only.
+    /// `LOOP.ADD [AT t] [PREFIX p] [KEYFORMAT f] [KEYTZ z] [write options]`:
+    /// a write under a key generated from its time (`POST /v1/keys`).
+    async fn add(&self, args: &[Vec<u8>], w: &mut W) -> R<()> {
+        let mut p = options(args, ADD_OPTS, true)?;
+        take_value(&mut p)?;
+        let j = self
+            .call(
+                Method::POST,
+                "/v1/keys",
+                &p.query,
+                Some(J::Object(p.body)),
+                &[],
+            )
+            .await?;
+        w.json(&j.unwrap_or(J::Null));
+        Ok(())
+    }
+
+    /// `LOOP.CAS key mod_rev [time] [write options]`: `mod_rev` 0 = create only.
     async fn cas(&self, args: &[Vec<u8>], w: &mut W) -> R<()> {
         let [key, rev, rest @ ..] = args else {
             return Err(wrong_args("LOOP.CAS"));
@@ -1006,6 +1063,7 @@ async fn dispatch(c: &mut Conn, name: &str, a: &[Vec<u8>], w: &mut W) -> R<Flow>
             flush(&st, &mut b, w).await;
         }
         "LOOP.CAS" => c.cas(a, w).await?,
+        "LOOP.ADD" => c.add(a, w).await?,
         "LOOP.SUB.DLQ" => c.dlq(a, w).await?,
         _ if name.starts_with("LOOP.") => {
             let r = ROUTED

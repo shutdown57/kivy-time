@@ -986,3 +986,63 @@ fn openapi_is_current() {
     let served = s.get("/v1/openapi.json").json();
     assert_eq!(served["paths"], doc["paths"]);
 }
+
+#[test]
+fn value_only_writes_generate_keys() {
+    let (logs, cl) = token("logs", &["read:logs/", "write:logs/"], 0);
+    let s = server(|c| c.auth.tokens = vec![cl]);
+    let l = [("Authorization", logs.as_str())];
+    let post = |path: &str, h: &[(&str, &str)], body: &J| {
+        let mut h = h.to_vec();
+        h.extend(l);
+        s.req("POST", path, &h, Some(&body.to_string()))
+    };
+    // Default key format: rfc3339:9 in UTC; the key is the entry's time.
+    let r = post("/v1/keys?prefix=logs/", &[], &json!({"value": 1}));
+    assert_eq!(r.status, 201, "{r:?}");
+    let key = r.json()["key"].as_str().unwrap().to_owned();
+    let t = key.strip_prefix("logs/").unwrap();
+    assert!(t.len() == 30 && t.ends_with('Z'), "{key}");
+    let g = s.req("GET", &format!("/v1/keys/{}", http_pct(&key)), &l, None);
+    assert_eq!(g.json()["latest"]["time"], t);
+    assert_eq!(g.json()["latest"]["value"], 1);
+    // Time defaults to now, so the entry is already past and silent.
+    assert_eq!(g.json()["latest"]["state"], "silent");
+    // A given time names the key; a coarse format collides and gets -1, -2,
+    // never overwriting.
+    let q = "/v1/keys?prefix=logs/&key_format=s";
+    let keys: Vec<String> = (0..3)
+        .map(|i| {
+            let r = post(q, &[], &json!({"time": "2030-01-01T00:00:00Z", "value": i}));
+            assert_eq!(r.status, 201, "{r:?}");
+            r.json()["key"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(
+        keys,
+        ["logs/1893456000", "logs/1893456000-1", "logs/1893456000-2"]
+    );
+    let g = s.req("GET", "/v1/keys/logs%2F1893456000", &l, None);
+    assert_eq!(g.json()["latest"]["value"], 0);
+    // Zone, scope on the final key, bad options.
+    let r = post(
+        "/v1/keys?prefix=logs/&key_tz=Asia/Tehran",
+        &[],
+        &json!({"time": "2030-01-01T00:00:00Z"}),
+    );
+    assert_eq!(r.json()["key"], "logs/2030-01-01T03:30:00.000000000+03:30");
+    post("/v1/keys?prefix=jobs/", &[], &json!({})).problem(403, "FORBIDDEN");
+    post("/v1/keys", &[], &json!({})).problem(403, "FORBIDDEN");
+    post("/v1/keys?prefix=logs/&key_format=relative", &[], &json!({}))
+        .problem(400, "INVALID_ARGUMENT");
+    post("/v1/keys?prefix=logs/&key_tz=Mars/Base", &[], &json!({}))
+        .problem(400, "INVALID_ARGUMENT");
+    // Idempotency-Key: a retry replays, it doesn't make a second key.
+    let i = [("Idempotency-Key", "abc")];
+    let a = post("/v1/keys?prefix=logs/", &i, &json!({"value": 9}));
+    let b = post("/v1/keys?prefix=logs/", &i, &json!({"value": 9}));
+    assert_eq!((a.status, b.status), (201, 201));
+    assert_eq!(a.json()["key"], b.json()["key"]);
+    assert_eq!(b.header("idempotent-replayed"), Some("true"));
+    post("/v1/keys?prefix=logs/x", &i, &json!({"value": 9})).problem(422, "UNPROCESSABLE");
+}

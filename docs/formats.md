@@ -45,6 +45,34 @@ Rules:
 | `relative` | `in 1h 2m 3s`, `72h ago`, `now` |
 | `all` | every format above |
 
+## Generated keys
+
+`POST /v1/keys`, `LOOP.ADD` and `loop add` write under a key made from the
+entry's time: prefix + the time in `[time] key_format`, in `[time] key_tz`.
+Any output format above works except `relative`. The key and the entry's time
+are the same instant.
+
+| Want | `key_format` | `key_tz` | Example | Sorts as text |
+|---|---|---|---|---|
+| Datetime, UTC (default) | `rfc3339:9` | `UTC` | `2026-12-06T07:00:00.000000000Z` | yes |
+| Datetime with offset | `rfc3339:9` | e.g. `Asia/Tehran` | `2026-12-06T10:30:00.000000000+03:30` | no: the offset changes (DST) |
+| Datetime with offset and zone | `rfc9557` | e.g. `Europe/Berlin` | `2026-12-06T08:00:00+01:00[Europe/Berlin]` | no |
+| Unix time | `s`, `ms`, `us`, `ns` | – | `1796540400` | yes (same digit count, 2001–2286 for `s`) |
+| ISO 8601 basic (no `:`, file-name safe) | `strftime:%Y%m%dT%H%M%S%.9fZ` | `UTC` | `20261206T070000.000000000Z` | yes (`%.f` without the 9 varies in width: no) |
+| Anything else | `strftime:…`, `iso-week`, `rfc5322`, `jd`, … | | | depends |
+
+- **Collisions.** Two writes that render the same key don't overwrite each
+  other: the second gets `-1`, the next `-2`, and so on. Coarse formats
+  (`s`, `ms`, `rfc3339` without `:9`, a date-only strftime) collide often,
+  and each collision costs one more write attempt. After 64 attempts the
+  write fails with `CONFLICT`. Prefer `rfc3339:9` or `ns` for high write
+  rates.
+- **Order.** Key order is time order only for the formats marked "yes", and
+  only while the clock doesn't step backwards.
+- **One key per write.** Single keys have no retention, so generated keys
+  stay until deleted. To record a series under one name, a history key
+  (`append`, with `max_entries`/`max_age`) is usually the better fit.
+
 ## Time scales
 
 | Scale | Definition |

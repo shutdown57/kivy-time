@@ -140,6 +140,10 @@ fn unknown_keys_rejected() {
 fn invalid_values_rejected() {
     for (set, needle) in [
         ("time.default_tz=Mars/Base", "default_tz"),
+        ("time.key_tz=Mars/Base", "key_tz"),
+        ("time.key_format=relative", "key_format"),
+        ("time.key_format=nope", "key_format"),
+        ("time.key_format=strftime:", "key_format"),
         ("scheduler.spin_window_us=51", "spin_window_us"),
         ("scheduler.realtime_priority=0", "realtime_priority"),
         ("log.level=[[[", "log.level"),

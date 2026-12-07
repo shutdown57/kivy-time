@@ -48,6 +48,7 @@ Times in input accept everything `loop time convert` does: RFC 3339, `+10m`, `in
 | Route | |
 |---|---|
 | `PUT /v1/keys/{key}` | Write (body below). Responds `{rev, seq, entry_id}` with `ETag: "<rev>"`. |
+| `POST /v1/keys` | Write under a key generated from the entry's time (below); `201 {key, rev, seq, entry_id}` |
 | `GET /v1/keys/{key}` / `HEAD` | The key and its latest entry. `ETag: "<mod_rev>"`. |
 | `DELETE /v1/keys/{key}` | `204`, or `404` |
 | `POST /v1/keys/{key}/defer` | `{"to": time}`: moves the pending entry |
@@ -65,10 +66,31 @@ Write body (every field is optional):
  "every": "10s", "schedule": "0 9 * * mon-fri", "count": 5, "until": "+1d", "catch_up": "one"}
 ```
 
-- `time` defaults to now.
+- `time` defaults to now. A time that is already past (now included) is stored silently, with no event, unless `fire` is set.
 - Value types:
   - Without `type`, JSON strings, integers, floats, booleans and null map to the same value type; arrays and objects become `json`.
   - `type` can force `string`, `int`, `float`, `bool`, `json`, `bytes` (as hex) or `none`.
+
+### Generated keys
+
+`POST /v1/keys` takes the write body and makes the key from the entry's time:
+`prefix` + the time in `key_format`, written in `key_tz`. All three are query
+parameters; the last two default to `[time] key_format` (`rfc3339:9`) and
+`key_tz` (`UTC`). See [formats.md](formats.md#generated-keys).
+
+```sh
+curl -X POST 'localhost:7170/v1/keys?prefix=temp/' -H 'content-type: application/json' -d '{"value": 21.5}'
+# {"key":"temp/2026-12-07T09:51:03.123456789Z","rev":7,"seq":0,"entry_id":"1796636463123456789:0"}
+```
+
+- **Never overwrites.** The write is create-only. If the key exists, the
+  server tries `<key>-1`, `<key>-2`, … up to 64 times, then answers `409`.
+- **Scopes** are checked on the final key, so a token with `write:temp/` must
+  send `prefix=temp/`.
+- **Retries:** send `Idempotency-Key`. Without it, a retried request writes a
+  second key.
+- **Not in `txn`/`batch`**: those ops name their keys.
+- Generated keys contain `:` and `+`; percent-encode them in paths.
 
 ## Queries
 
@@ -87,7 +109,7 @@ Paged routes accept `limit` (at most `[limits] list_max`) and return `{items, ne
 - `POST /v1/batch` takes `{"ops": [op]}` and applies each op on its own. The response is `{"results": [{"ok": {...}} | {"error": problem}]}`.
 - An op is `{"op": "set"|"append"|"del"|"del_entry"|"defer", "key": ..., ...}`. `set` and `append` take the write body fields; `del_entry` takes `entry_id`; `defer` takes `to`.
 - **`Idempotency-Key`:**
-  - Accepted on `POST /v1/txn` and `POST /v1/batch`.
+  - Accepted on `POST /v1/txn`, `POST /v1/batch` and `POST /v1/keys`.
   - The first response for a (token, key) pair is kept for `[http] idempotency_ttl_secs` and replayed, with `Idempotent-Replayed: true`.
   - The same key with a different body returns `422`; a key whose request is still running returns `409`.
   - Kept responses are stored in memory, so they are lost on restart.

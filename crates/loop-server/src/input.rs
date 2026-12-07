@@ -2,8 +2,9 @@
 
 use std::time::Duration;
 
+use jiff::tz::TimeZone;
 use loop_core::schedule::{CatchUp, Limits, ScheduleSpec};
-use loop_core::time::Nanos;
+use loop_core::time::{self, Format, Nanos};
 use loop_core::{Filter, Key, Mode, Op, Value};
 
 /// `10s`, `1h 30m`, `7d` (jiff's friendly format).
@@ -57,6 +58,52 @@ pub fn catch_up(s: &str) -> Result<CatchUp, String> {
         "skip" => Ok(CatchUp::Skip),
         _ => Err(format!("bad catch_up {s:?} (want one, all or skip)")),
     }
+}
+
+/// Tries an auto-key write makes before giving up with `CONFLICT`.
+// ponytail: one create-only write per collision; add an in-memory last-key/seq
+// cache if coarse formats (`s`, `ms`) see many writes per unit.
+pub const AUTO_KEY_TRIES: u32 = 64;
+
+/// A key format: any time format but `relative`.
+///
+/// # Errors
+/// Unknown, or `relative`.
+pub fn key_format(s: &str) -> Result<Format, String> {
+    match s.parse::<Format>() {
+        Ok(Format::Relative) => Err("key format can't be relative".into()),
+        Ok(f) => Ok(f),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// A zone by IANA name.
+///
+/// # Errors
+/// Unknown zone.
+pub fn zone(name: &str) -> Result<TimeZone, String> {
+    TimeZone::get(name).map_err(|e| format!("tz {name:?}: {e}"))
+}
+
+/// The generated key for a value-only write: `prefix` + `t` in `fmt`/`tz`,
+/// plus `-{attempt}` after a create-only write found the key taken.
+///
+/// # Errors
+/// The format fails for `t` (TAI before 1972, a bad strftime pattern).
+pub fn auto_key(
+    prefix: &str,
+    t: Nanos,
+    fmt: &Format,
+    tz: &TimeZone,
+    attempt: u32,
+) -> Result<Key, String> {
+    let s = time::format(t, fmt, tz, t).map_err(|e| e.to_string())?;
+    Ok(if attempt == 0 {
+        format!("{prefix}{s}")
+    } else {
+        format!("{prefix}{s}-{attempt}")
+    }
+    .into())
 }
 
 /// A `set` / `append`, with an optional repeat schedule.
@@ -167,6 +214,25 @@ mod tests {
             .op("k".into(), false, "UTC")
             .is_err()
         );
+        let utc = zone("UTC").unwrap();
+        let t = Nanos(1_767_225_600_123_456_789); // 2026-01-01T00:00:00.123456789Z
+        let k = |f: &str, tz: &TimeZone, a| auto_key("p/", t, &key_format(f).unwrap(), tz, a);
+        assert_eq!(
+            &*k("rfc3339:9", &utc, 0).unwrap(),
+            "p/2026-01-01T00:00:00.123456789Z"
+        );
+        assert_eq!(&*k("ns", &utc, 0).unwrap(), "p/1767225600123456789");
+        assert_eq!(&*k("s", &utc, 2).unwrap(), "p/1767225600-2");
+        assert_eq!(
+            &*k("rfc3339:9", &zone("Asia/Tehran").unwrap(), 0).unwrap(),
+            "p/2026-01-01T03:30:00.123456789+03:30"
+        );
+        assert_eq!(
+            &*k("strftime:%Y%m%dT%H%M%SZ", &utc, 0).unwrap(),
+            "p/20260101T000000Z"
+        );
+        assert!(key_format("relative").is_err() && key_format("nope").is_err());
+        assert!(zone("Nowhere/Land").is_err());
         assert!(duration("-1s").is_err() && catch_up("x").is_err());
         assert_eq!(duration("1m").unwrap(), Duration::from_secs(60));
     }

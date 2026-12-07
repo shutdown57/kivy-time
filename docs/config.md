@@ -65,6 +65,8 @@ Durations and sizes are plain integers, with the unit in the key name (`_ms`, `_
 | Key | Default | Meaning |
 |---|---|---|
 | `default_tz` | `"UTC"` | IANA zone for civil times without an offset. See [formats.md](formats.md). |
+| `key_format` | `"rfc3339:9"` | Format of the keys that value-only writes generate (`POST /v1/keys`, `LOOP.ADD`, `loop add`): any output format except `relative`. See [formats.md](formats.md#generated-keys). |
+| `key_tz` | `"UTC"` | IANA zone the generated keys are written in. |
 
 ## [scheduler]
 

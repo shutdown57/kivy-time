@@ -57,13 +57,16 @@ Replies carry the same data as the HTTP API's JSON (docs/http.md), as native RES
 
 Times accept everything `loop time convert` does: `now`, `+10m`, `in 2h`, RFC 3339, epoch numbers.
 
+In `LOOP.SET`, `LOOP.APPEND` and `LOOP.CAS` the time may be left out: when the argument after the key (or `mod_rev`) is an option name, or there is none, the time is now. A time already past is stored silently unless `FIRE`.
+
 ### Commands
 
 | Command | |
 |---|---|
-| `LOOP.SET key time [VALUE v] [TYPE string\|int\|float\|bool\|json\|bytes\|none] [FIRE] [HISTORY] [MAXENTRIES n] [MAXAGE d] [EVERY d] [SCHEDULE s] [COUNT n] [UNTIL t] [CATCHUP one\|all\|skip]` | Write. Replies `{rev, seq, entry_id}`. The value is a string unless `TYPE` says otherwise; `bytes` takes the raw bytes. |
-| `LOOP.APPEND key time [VALUE v] [TYPE t] [FIRE]` | Append an entry to a history key |
-| `LOOP.CAS key mod_rev time [write options]` | Write only if the key's `mod_rev` matches; `0` means create only. Fails with `-CONFLICT`. |
+| `LOOP.SET key [time] [VALUE v] [TYPE string\|int\|float\|bool\|json\|bytes\|none] [FIRE] [HISTORY] [MAXENTRIES n] [MAXAGE d] [EVERY d] [SCHEDULE s] [COUNT n] [UNTIL t] [CATCHUP one\|all\|skip]` | Write. Replies `{rev, seq, entry_id}`. The value is a string unless `TYPE` says otherwise; `bytes` takes the raw bytes. |
+| `LOOP.APPEND key [time] [VALUE v] [TYPE t] [FIRE]` | Append an entry to a history key |
+| `LOOP.CAS key mod_rev [time] [write options]` | Write only if the key's `mod_rev` matches; `0` means create only. Fails with `-CONFLICT`. |
+| `LOOP.ADD [AT time] [PREFIX p] [KEYFORMAT f] [KEYTZ z] [write options]` | Write under a key generated from the entry's time, like `POST /v1/keys` (docs/http.md). Never overwrites. Replies `{key, rev, seq, entry_id}`. RESP has no idempotency key: a retried `LOOP.ADD` writes a second key. |
 | `LOOP.GET key` | The key and its latest entry |
 | `LOOP.HISTORY key [FROM t] [TO t] [LIMIT n] [CURSOR c] [REV]` | Entries, as `{items, next_cursor}` |
 | `LOOP.DEL key` | `1`, or `0` when missing |

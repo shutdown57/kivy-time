@@ -473,3 +473,38 @@ fn export_import_round_trip() {
     assert_ne!(code, 0);
     assert!(err.contains("line 2"), "{err}");
 }
+
+#[test]
+fn time_optional_and_add() {
+    let s = Server::start(&[]);
+    // No time: now, already past, so stored silently.
+    s.ok(&["set", "n", "--int", "1"]);
+    s.ok(&["append", "h", "--int", "2"]);
+    s.ok(&["cas", "c", "--rev", "0"]);
+    for k in ["n", "h", "c"] {
+        assert_eq!(s.json(&["get", k])["latest"]["state"], "silent", "{k}");
+    }
+    // add: generated key (default rfc3339:9 UTC), printed; collisions get -1.
+    let k = s.ok(&["add", "--prefix", "ev/", "--int", "7"]);
+    let k = k.trim();
+    assert!(
+        k.starts_with("ev/") && k.ends_with('Z') && k.len() == 33,
+        "{k}"
+    );
+    assert_eq!(s.json(&["get", k])["latest"]["value"], 7);
+    let at = ["add", "--at", "2030-01-01T00:00:00Z", "--key-format", "s"];
+    assert_eq!(s.ok(&at).trim(), "1893456000");
+    assert_eq!(s.json(&at)["key"], "1893456000-1");
+    assert_eq!(s.run(&["add", "--key-format", "relative"]).0, 2);
+    // The default format comes from the server config's [time].
+    let cfg = s.dir.path().join(".config/loop");
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::write(cfg.join("loop.toml"), "[time]\nkey_format = \"ns\"\n").unwrap();
+    let k = s.ok(&["add", "--prefix", "ns/"]);
+    assert!(k.trim()[3..].bytes().all(|b| b.is_ascii_digit()), "{k}");
+    // CSV import: an empty time is now.
+    let f = s.dir.path().join("in.csv");
+    std::fs::write(&f, "csv/a,,x\n").unwrap();
+    s.ok(&["admin", "import", f.to_str().unwrap(), "--format", "csv"]);
+    assert_eq!(s.json(&["get", "csv/a"])["latest"]["value"], "x");
+}

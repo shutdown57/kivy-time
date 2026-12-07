@@ -164,11 +164,11 @@ pub struct ModeArgs {
 pub enum DataCmd {
     /// Check the server is up (exit 0) and print its version.
     Health,
-    /// Write a key's entry at TIME (`2026-12-10T15:00:00Z`, `+10m`, `in 2h`, epoch numbers).
+    /// Write a key's entry at TIME (`2026-12-10T15:00:00Z`, `+10m`, `in 2h`, epoch numbers; default now).
     Set {
         #[arg(add = ArgValueCompleter::new(complete_keys))]
         key: String,
-        time: String,
+        time: Option<String>,
         #[command(flatten)]
         value: ValueArg,
         /// Fire even when TIME is already past (otherwise it is stored silently).
@@ -179,15 +179,37 @@ pub enum DataCmd {
         #[command(flatten)]
         sched: ScheduleArgs,
     },
-    /// Add an entry to a history key (created when missing).
+    /// Add an entry to a history key (created when missing), at TIME (default now).
     Append {
         #[arg(add = ArgValueCompleter::new(complete_keys))]
         key: String,
-        time: String,
+        time: Option<String>,
         #[command(flatten)]
         value: ValueArg,
         #[arg(long)]
         fire: bool,
+    },
+    /// Write a value under a new key made from its time (`[time] key_format`,
+    /// default RFC 3339 UTC with nanoseconds). Never overwrites: a taken key
+    /// gets `-1`, `-2`, ... Prints the key.
+    Add {
+        /// Put before the generated part, e.g. `logs/`.
+        #[arg(long, default_value = "")]
+        prefix: String,
+        /// The entry's time (default now).
+        #[arg(long)]
+        at: Option<String>,
+        #[command(flatten)]
+        value: ValueArg,
+        /// Fire even when the time is already past (otherwise it is stored silently).
+        #[arg(long)]
+        fire: bool,
+        /// Key format (any --time-format but `relative`); default the server config's `[time] key_format`.
+        #[arg(long)]
+        key_format: Option<String>,
+        /// Zone of the key; default the server config's `[time] key_tz`.
+        #[arg(long)]
+        key_tz: Option<String>,
     },
     /// Show a key and its latest entry.
     Get {
@@ -217,7 +239,8 @@ pub enum DataCmd {
     Cas {
         #[arg(add = ArgValueCompleter::new(complete_keys))]
         key: String,
-        time: String,
+        /// Default now.
+        time: Option<String>,
         #[arg(long)]
         rev: u64,
         #[command(flatten)]
@@ -386,6 +409,11 @@ impl Ctx {
         Ok(self.parse(s)?.start())
     }
 
+    /// A time argument; missing = now.
+    fn at_or_now(&self, s: Option<&str>) -> anyhow::Result<Nanos> {
+        s.map_or(Ok(self.out.now), |s| self.at(s))
+    }
+
     fn time(&self, t: Nanos) -> J {
         self.out.time(t)
     }
@@ -513,13 +541,19 @@ fn socket(g: &Settings, env: &Env) -> anyhow::Result<PathBuf> {
     if let Some(s) = env.get("LOOP_SOCKET").filter(|s| !s.is_empty()) {
         return Ok(s.into());
     }
-    let cfg = loop_server::config::Config::load(&loop_server::config::Sources {
-        config_file: None,
-        env,
-        overrides: &[],
-        skip_system_files: false,
-    })?;
-    Ok(loop_server::unix::socket_path(&cfg, env))
+    Ok(loop_server::unix::socket_path(&server_config(env)?, env))
+}
+
+/// The server's config as this user sees it (default files and env).
+fn server_config(env: &Env) -> anyhow::Result<loop_server::config::Config> {
+    Ok(loop_server::config::Config::load(
+        &loop_server::config::Sources {
+            config_file: None,
+            env,
+            overrides: &[],
+            skip_system_files: false,
+        },
+    )?)
 }
 
 fn token(g: &Settings, env: &Env) -> anyhow::Result<Option<String>> {
@@ -533,7 +567,16 @@ fn token(g: &Settings, env: &Env) -> anyhow::Result<Option<String>> {
 ///
 /// # Errors
 /// Bad input (`Usage`, time errors), or the server's error (`ClientError`).
-pub fn data(g: Global, cmd: DataCmd, env: &Env) -> anyhow::Result<()> {
+pub fn data(g: Global, mut cmd: DataCmd, env: &Env) -> anyhow::Result<()> {
+    if let DataCmd::Add {
+        key_format, key_tz, ..
+    } = &mut cmd
+        && (key_format.is_none() || key_tz.is_none())
+    {
+        let t = server_config(env)?.time;
+        key_format.get_or_insert(t.key_format);
+        key_tz.get_or_insert(t.key_tz);
+    }
     let streaming = matches!(cmd, DataCmd::Watch { .. });
     run(g, env, streaming, async move |cx, c| exec(cx, c, cmd).await)
 }
@@ -609,7 +652,7 @@ async fn exec(cx: &Ctx, c: &Client, cmd: DataCmd) -> anyhow::Result<()> {
             sched,
         } => {
             let w = input::Write {
-                time: cx.at(&time)?,
+                time: cx.at_or_now(time.as_deref())?,
                 value: value.get()?,
                 fire,
                 mode: input::mode(m.history, m.max_entries, m.max_age.as_deref()).map_err(usage)?,
@@ -639,7 +682,7 @@ async fn exec(cx: &Ctx, c: &Client, cmd: DataCmd) -> anyhow::Result<()> {
         } => {
             let op = Op::Append {
                 key: Key::from(key.as_str()),
-                time: cx.at(&time)?,
+                time: cx.at_or_now(time.as_deref())?,
                 value: value.get()?,
                 fire,
             };
@@ -656,13 +699,56 @@ async fn exec(cx: &Ctx, c: &Client, cmd: DataCmd) -> anyhow::Result<()> {
             let k = Key::from(key.as_str());
             let set = Op::Set {
                 key: k.clone(),
-                time: cx.at(&time)?,
+                time: cx.at_or_now(time.as_deref())?,
                 value: value.get()?,
                 fire,
                 mode: None,
             };
             let (j, l) = write_line(&c.write_one(Op::cas(k, rev, set), d).await?);
             cx.one(j, || l);
+        }
+        DataCmd::Add {
+            prefix,
+            at,
+            value,
+            fire,
+            key_format,
+            key_tz,
+        } => {
+            let t = cx.at_or_now(at.as_deref())?;
+            let fmt =
+                input::key_format(key_format.as_deref().unwrap_or("rfc3339:9")).map_err(usage)?;
+            let tz = input::zone(key_tz.as_deref().unwrap_or("UTC")).map_err(usage)?;
+            let value = value.get()?;
+            // Create-only, retried with a suffix: never overwrites (same as POST /v1/keys).
+            for attempt in 0..input::AUTO_KEY_TRIES {
+                let key = input::auto_key(&prefix, t, &fmt, &tz, attempt).map_err(usage)?;
+                let set = Op::Set {
+                    key: key.clone(),
+                    time: t,
+                    value: value.clone(),
+                    fire,
+                    mode: None,
+                };
+                match c.write_one(Op::cas(key.clone(), 0, set), d).await {
+                    Ok(r) => {
+                        let (mut j, _) = write_line(&r);
+                        j["key"] = J::from(&*key);
+                        cx.one(j, || key.to_string());
+                        return Ok(());
+                    }
+                    Err(ClientError::Server(e)) if e.code == Code::Conflict => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            return Err(ClientError::Server(WireError::new(
+                Code::Conflict,
+                format!(
+                    "{} generated keys were all taken; use a finer --key-format",
+                    input::AUTO_KEY_TRIES
+                ),
+            ))
+            .into());
         }
         DataCmd::Defer { key, time } => {
             let op = Op::Defer {
@@ -904,7 +990,7 @@ pub enum ImportFormat {
 }
 
 /// One import line as an op. CSV: `key,time[,value]`, the value taken as
-/// text up to the end of the line.
+/// text up to the end of the line; an empty time is now.
 ///
 /// ponytail: no CSV quoting; keys can't contain commas. Use JSONL for those.
 fn import_op(cx: &Ctx, format: ImportFormat, line: &str) -> anyhow::Result<Op> {
@@ -917,9 +1003,10 @@ fn import_op(cx: &Ctx, format: ImportFormat, line: &str) -> anyhow::Result<Op> {
             let (Some(key), Some(time)) = (f.next(), f.next()) else {
                 anyhow::bail!("want key,time[,value]");
             };
+            let time = time.trim();
             Ok(Op::Set {
                 key: Arc::from(key),
-                time: cx.at(time.trim())?,
+                time: cx.at_or_now((!time.is_empty()).then_some(time))?,
                 value: f.next().map_or(Value::None, Value::str),
                 fire: true,
                 mode: None,

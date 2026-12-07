@@ -882,3 +882,74 @@ fn bench_pipelined_set() {
         n as f64 / t.elapsed().as_secs_f64()
     );
 }
+
+#[test]
+fn time_optional_and_add() {
+    let s = server(|_| {});
+    let mut c = rs(&s, true);
+    let s_of = |m: &std::collections::HashMap<String, V>, k: &str| -> String {
+        redis::from_redis_value(m[k].clone()).unwrap()
+    };
+    // No time: now (already past, so silent).
+    for (cmdn, k) in [("LOOP.SET", "t/set"), ("LOOP.APPEND", "t/app")] {
+        cmd(cmdn).arg(k).arg("VALUE").arg("1").exec(&mut c).unwrap();
+        let g: V = cmd("LOOP.GET").arg(k).query(&mut c).unwrap();
+        assert_eq!(s_of(&map(&map(&g)["latest"]), "state"), "silent", "{cmdn}");
+    }
+    cmd("LOOP.SET").arg("t/bare").exec(&mut c).unwrap();
+    cmd("LOOP.CAS")
+        .arg("t/cas")
+        .arg(0)
+        .arg("fire")
+        .exec(&mut c)
+        .unwrap();
+    let e = cmd("LOOP.CAS")
+        .arg("t/cas")
+        .arg(0)
+        .query::<V>(&mut c)
+        .unwrap_err();
+    assert_eq!(e.code(), Some("CONFLICT"));
+    // A time is still taken when given.
+    cmd("LOOP.SET")
+        .arg("t/later")
+        .arg("+1h")
+        .arg("VALUE")
+        .arg("x")
+        .exec(&mut c)
+        .unwrap();
+    let g: V = cmd("LOOP.GET").arg("t/later").query(&mut c).unwrap();
+    assert_eq!(s_of(&map(&map(&g)["latest"]), "state"), "pending");
+
+    // LOOP.ADD: generated keys, collisions suffixed.
+    let add = |c: &mut redis::Connection| -> String {
+        let r: V = cmd("LOOP.ADD")
+            .arg("PREFIX")
+            .arg("ev/")
+            .arg("AT")
+            .arg("2030-01-01T00:00:00Z")
+            .arg("KEYFORMAT")
+            .arg("ns")
+            .arg("VALUE")
+            .arg("7")
+            .arg("TYPE")
+            .arg("int")
+            .query(c)
+            .unwrap();
+        s_of(&map(&r), "key")
+    };
+    assert_eq!(add(&mut c), "ev/1893456000000000000");
+    assert_eq!(add(&mut c), "ev/1893456000000000000-1");
+    let g: V = cmd("LOOP.GET")
+        .arg("ev/1893456000000000000")
+        .query(&mut c)
+        .unwrap();
+    assert_eq!(map(&map(&g)["latest"])["value"], V::Int(7));
+    let r: V = cmd("LOOP.ADD").arg("VALUE").arg("x").query(&mut c).unwrap();
+    assert!(s_of(&map(&r), "key").ends_with('Z'));
+    let e = cmd("LOOP.ADD")
+        .arg("KEYFORMAT")
+        .arg("relative")
+        .query::<V>(&mut c)
+        .unwrap_err();
+    assert!(e.to_string().contains("relative"), "{e}");
+}

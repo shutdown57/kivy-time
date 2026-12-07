@@ -46,7 +46,7 @@ pub fn public_routes(metrics_public: bool) -> OpenApiRouter<St> {
 
 pub fn request_routes() -> OpenApiRouter<St> {
     OpenApiRouter::new()
-        .routes(routes!(list_keys))
+        .routes(routes!(list_keys, add_key))
         .routes(routes!(put_key, get_key, del_key))
         .routes(routes!(defer))
         .routes(routes!(append, entries))
@@ -459,11 +459,21 @@ pub struct WriteBody {
     catch_up: Option<String>,
 }
 
+fn unproc(e: String) -> ApiError {
+    ApiError::new(Code::Unprocessable, e)
+}
+
 impl super::App {
     pub(crate) fn write_op(&self, o: &Opts, key: Key, w: WriteBody, append: bool) -> Result<Op> {
+        self.write(o, w)?
+            .op(key, append, &self.zone(o)?.1)
+            .map_err(unproc)
+    }
+
+    /// The write a body asks for, its time resolved (missing = now).
+    fn write(&self, o: &Opts, w: WriteBody) -> Result<input::Write> {
         let value = json::parse_value(&w.value, w.ty.as_deref()).map_err(ApiError::bad)?;
-        let unproc = |e: String| ApiError::new(Code::Unprocessable, e);
-        let write = input::Write {
+        Ok(input::Write {
             time: self.time_json(o, w.time.as_ref())?,
             value,
             fire: w.fire,
@@ -486,9 +496,76 @@ impl super::App {
                 .transpose()
                 .map_err(ApiError::bad)?
                 .unwrap_or(CatchUp::One),
-        };
-        write.op(key, append, &self.zone(o)?.1).map_err(unproc)
+        })
     }
+
+    /// `POST /v1/keys`: writes under a key made from the entry's time
+    /// (`input::auto_key`). Create-only, so a taken key is never overwritten:
+    /// it retries with a `-N` suffix.
+    async fn add(&self, p: &Principal, o: &Opts, a: &AddQ, w: WriteBody) -> Result<J> {
+        let fmt = input::key_format(a.key_format.as_deref().unwrap_or(&self.key_format))
+            .map_err(ApiError::bad)?;
+        let tz = input::zone(a.key_tz.as_deref().unwrap_or(&self.key_tz)).map_err(ApiError::bad)?;
+        let prefix = a.prefix.as_deref().unwrap_or("");
+        let write = self.write(o, w)?;
+        let sched_tz = self.zone(o)?.1;
+        for attempt in 0..input::AUTO_KEY_TRIES {
+            let key =
+                input::auto_key(prefix, write.time, &fmt, &tz, attempt).map_err(ApiError::bad)?;
+            p.need(Need::Write, &key)?;
+            let op = write
+                .clone()
+                .op(key.clone(), false, &sched_tz)
+                .map_err(unproc)?;
+            match self.submit_one(Op::cas(key.clone(), 0, op), o).await {
+                Ok(OpResult::Txn { results, .. }) => {
+                    let mut j = results.first().map(result_json).unwrap_or_default();
+                    j["key"] = J::from(&*key);
+                    return Ok(j);
+                }
+                Ok(r) => return Ok(result_json(&r)),
+                Err(e) if e.code == Code::Conflict => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Err(ApiError::new(
+            Code::Conflict,
+            format!(
+                "{} generated keys were all taken; use a finer key_format",
+                input::AUTO_KEY_TRIES
+            ),
+        ))
+    }
+}
+
+/// `POST /v1/keys` options: how the key is generated.
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct AddQ {
+    /// Put before the generated part, e.g. `logs/`.
+    pub prefix: Option<String>,
+    /// Default `[time] key_format`.
+    pub key_format: Option<String>,
+    /// Default `[time] key_tz`.
+    pub key_tz: Option<String>,
+}
+
+#[utoipa::path(post, path = "/v1/keys", tag = "keys", summary = "Write a value under a key generated from its time (create only).", params(Opts, AddQ, ("Idempotency-Key" = Option<String>, Header, description = "Replays the first response for this key (per token)")), request_body = WriteBody, responses((status = 201, description = "`{key, rev, seq, entry_id}`", body = serde_json::Value)))]
+async fn add_key(
+    State(st): State<St>,
+    Extension(p): Extension<Principal>,
+    Q(o): Q<Opts>,
+    Q(a): Q<AddQ>,
+    uri: Uri,
+    h: HeaderMap,
+    Body(b): Body,
+) -> Result<Response> {
+    // The key options are in the query: a replay must match them too.
+    let fp = Bytes::from([uri.query().unwrap_or("").as_bytes(), b"\n", &b].concat());
+    idempotent(&st, &p, &h, &fp, StatusCode::CREATED, async || {
+        st.add(&p, &o, &a, parse(&b)?).await
+    })
+    .await
 }
 
 #[utoipa::path(put, path = "/v1/keys/{key}", tag = "keys", summary = "Write a key.", params(("key" = String, Path, description = "The key, percent-encoded"), Opts, ("If-Match" = Option<String>, Header, description = "Compare-and-set on mod_rev"), ("If-None-Match" = Option<String>, Header, description = "`*`: create only")), request_body = WriteBody, responses((status = 200, description = "`{rev, seq, entry_id}`", body = serde_json::Value), (status = 412, description = "Condition failed", body = Problem, content_type = "application/problem+json")))]
@@ -857,10 +934,11 @@ async fn idempotent(
     p: &Principal,
     h: &HeaderMap,
     body: &Bytes,
+    ok: StatusCode,
     f: impl AsyncFnOnce() -> Result<J>,
 ) -> Result<Response> {
     let Some(key) = h.get("idempotency-key") else {
-        return Ok(Json(f().await?).into_response());
+        return Ok((ok, Json(f().await?)).into_response());
     };
     let key = key
         .to_str()
@@ -896,7 +974,7 @@ async fn idempotent(
         )),
         Begin::New => {
             let (status, text) = match f().await {
-                Ok(j) => (200, j.to_string()),
+                Ok(j) => (ok.as_u16(), j.to_string()),
                 Err(e) => (e.status().as_u16(), e.body().to_string()),
             };
             idem::Store::finish(&st.idem, &p.name, key, status, text.clone());
@@ -941,7 +1019,7 @@ async fn txn(
         .map(|b| st.op_of(&o, &p, b))
         .collect::<Result<Vec<_>>>()?;
     let st2 = st.clone();
-    idempotent(&st, &p, &h, &b, async move || {
+    idempotent(&st, &p, &h, &b, StatusCode::OK, async move || {
         let r = st2.submit_one(Op::Txn { conds, ops }, &o).await?;
         Ok(result_json(&r))
     })
@@ -969,7 +1047,7 @@ async fn batch(
         .map(|b| st.op_of(&o, &p, b))
         .collect::<Result<Vec<_>>>()?;
     let st2 = st.clone();
-    idempotent(&st, &p, &h, &b, async move || {
+    idempotent(&st, &p, &h, &b, StatusCode::OK, async move || {
         let rs = st2.submit(ops, &o).await?;
         let results: Vec<J> = rs
             .into_iter()

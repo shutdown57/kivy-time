@@ -45,6 +45,9 @@ pub struct App {
     pub batch_max: u32,
     pub list_max: u32,
     pub default_tz: String,
+    /// `[time] key_format` / `key_tz`: generated keys (`POST /v1/keys`).
+    pub key_format: String,
+    pub key_tz: String,
     pub durability: DurabilityMode,
     /// Plain-watch queue per stream.
     pub queue: usize,
@@ -84,6 +87,8 @@ impl App {
             batch_max: cfg.limits.batch_max_ops,
             list_max: cfg.limits.list_max,
             default_tz: cfg.time.default_tz.clone(),
+            key_format: cfg.time.key_format.clone(),
+            key_tz: cfg.time.key_tz.clone(),
             durability: crate::db::durability(cfg),
             queue: cfg.events.subscriber_queue.max(1) as usize,
             access_log: cfg.log.access_log,
