@@ -36,7 +36,7 @@ jobs:
         env:
           STANDARDWEBHOOKS_PYTHON: ${{ runner.temp }}/sw/bin/python
       - run: cargo test --workspace --doc
-      - run: cargo test -p loop-core --features failpoints --test store_failpoints
+      - run: cargo test -p loop-core --features failpoints --test store_failpoints --test wal_warnings
       # io_uring path (falls back to std I/O where the runner refuses io_uring).
       - run: cargo test -p loop-core --features io-uring,failpoints --test uring --test crash --lib
       # The Db-level suites again on the fjall engine.

@@ -1094,7 +1094,7 @@ fn write<K: KeyTable, I: IdxTable>(
             ))
         }
         Op::DelEntry { key, time, seq } => del_entry(s, &key, time, seq, now, rev),
-        Op::RetentionSweep => sweep(s, now, rev),
+        Op::RetentionSweep => sweep(s, lim, now, rev),
         Op::Repeat {
             key,
             value,
@@ -1386,8 +1386,12 @@ fn del_entry<K: KeyTable, I: IdxTable>(
     Ok((OpResult::Deleted { rev, existed: true }, true))
 }
 
+/// Drops entries past their key's `max_age`, and retained events past the
+/// replay window that every subscription is done with (as after a fire), so
+/// both happen even when nothing is written or fires.
 fn sweep<K: KeyTable, I: IdxTable>(
     s: &mut State<K, I>,
+    lim: &Limits,
     now: Nanos,
     rev: u64,
 ) -> Result<(OpResult, bool), Error> {
@@ -1404,12 +1408,23 @@ fn sweep<K: KeyTable, I: IdxTable>(
             ke.updated = now;
         }
     }
+    // Moving a subscription's floor also drops acks: a change to log too.
+    let floors = |s: &State<K, I>| s.subs.values().map(|x| x.floor).collect::<Vec<_>>();
+    let (events, before) = (s.events.list.len(), floors(s));
+    subs::after_fire(
+        &mut s.events,
+        &mut s.subs,
+        now,
+        lim.event_window_ns,
+        lim.event_max,
+    );
+    let changed = removed > 0 || s.events.list.len() != events || floors(s) != before;
     Ok((
         OpResult::Swept {
-            rev: if removed > 0 { rev } else { s.rev },
+            rev: if changed { rev } else { s.rev },
             removed,
         },
-        removed > 0,
+        changed,
     ))
 }
 

@@ -73,6 +73,8 @@ pub fn serve(
         let replayed: u64 = reports.iter().map(|r| r.replayed).sum();
         tracing::info!(shards = reports.len(), replayed, "recovered");
         let db = Arc::new(db);
+        db::enforce_memory_budget(&db, cfg.limits.memory_budget_bytes);
+        db::sweep_periodically(&db, cfg.storage.retention_sweep_secs);
         let path = unix::socket_path(cfg, env);
         let listener = unix::bind(&path, &cfg.unix).map_err(|err| ServeError::Bind { path: path.display().to_string(), err })?;
         let tcp = if cfg.http.listen.is_empty() {

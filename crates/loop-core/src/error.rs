@@ -15,6 +15,9 @@ pub enum Error {
     /// Storage failed or the shard is stopped; reads may still work.
     #[error("unavailable: {0}")]
     Unavailable(String),
+    /// Over a resource limit (`limits.memory_budget_bytes`); retry later.
+    #[error("overloaded: {0}")]
+    Overloaded(String),
 }
 
 impl Error {
@@ -28,6 +31,7 @@ impl Error {
             Self::Unprocessable(_) => "UNPROCESSABLE",
             Self::TooLarge(_) => "TOO_LARGE",
             Self::Unavailable(_) => "UNAVAILABLE",
+            Self::Overloaded(_) => "OVERLOADED",
         }
     }
 }

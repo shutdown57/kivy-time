@@ -114,6 +114,7 @@ impl Code {
             Error::Unprocessable(_) => Code::Unprocessable,
             Error::TooLarge(_) => Code::TooLarge,
             Error::Unavailable(_) => Code::Unavailable,
+            Error::Overloaded(_) => Code::Overloaded,
         }
     }
 }
@@ -359,6 +360,42 @@ mod kind {
     pub const OK: u8 = 144;
     pub const ERROR: u8 = 145;
     pub const REVS: u8 = 146;
+}
+
+/// The name of a request kind (`Write`, `Get`, …), for logs; `?` if unknown.
+#[must_use]
+pub fn request_name(kind: u8) -> &'static str {
+    const NAMES: [&str; 25] = [
+        "Hello",
+        "Write",
+        "Get",
+        "History",
+        "Range",
+        "Next",
+        "Keys",
+        "Stats",
+        "Health",
+        "Watch",
+        "Credit",
+        "Cancel",
+        "SubCreate",
+        "SubDelete",
+        "SubList",
+        "SubInfo",
+        "Fetch",
+        "Ack",
+        "Nack",
+        "Claim",
+        "Dlq",
+        "DlqApply",
+        "Flush",
+        "Snapshot",
+        "Backup",
+    ];
+    NAMES
+        .get(usize::from(kind).wrapping_sub(1))
+        .copied()
+        .unwrap_or("?")
 }
 
 /// A decoded frame header plus payload.

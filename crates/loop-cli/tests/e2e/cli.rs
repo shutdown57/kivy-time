@@ -39,7 +39,7 @@ impl Server {
             .args(&args)
             .env("HOME", d)
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(std::fs::File::create(d.join("stderr.log")).unwrap())
             .spawn()
             .unwrap();
         let s = Self { child, dir };
@@ -510,4 +510,103 @@ fn time_optional_and_add() {
     std::fs::write(&f, "csv/a,,x\n").unwrap();
     s.ok(&["admin", "import", f.to_str().unwrap(), "--format", "csv"]);
     assert_eq!(s.json(&["get", "csv/a"])["latest"]["value"], "x");
+}
+
+#[test]
+fn memory_budget_refuses_growth() {
+    let s = Server::start(&["limits.memory_budget_bytes=1"]);
+    std::thread::sleep(Duration::from_millis(300)); // a sample
+    let (c, _, err) = s.run(&["set", "k", "+1h"]);
+    assert_eq!(c, 6, "{err}");
+    assert!(err.contains("OVERLOADED"), "{err}");
+    assert_eq!(
+        s.run(&["del", "k"]).0,
+        3,
+        "deletes still run (k is missing)"
+    );
+    assert!(s.ok(&["health"]).starts_with("ok"));
+}
+
+/// One HTTP/1.1 request; returns the whole response.
+fn http(port: u16, method: &str, path: &str, body: &str) -> String {
+    use std::io::{Read, Write};
+    let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(
+        c,
+        "{method} {path} HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\n\
+         content-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut out = String::new();
+    c.read_to_string(&mut out).unwrap();
+    out
+}
+
+#[test]
+fn access_and_slow_request_logs() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let listen = format!("http.listen=\"127.0.0.1:{port}\"");
+    let s = Server::start(&[
+        &listen,
+        "log.access_log=true",
+        "log.slow_op_ms=100",
+        "log.format=\"json\"",
+    ]);
+    let t = std::time::Instant::now();
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(t.elapsed() < Duration::from_secs(10), "no HTTP listener");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    s.ok(&["set", "a", "+1h"]);
+    assert!(http(port, "POST", "/v1/subs", r#"{"name":"s"}"#).starts_with("HTTP/1.1 201"));
+    // Nothing to read: the long poll takes the whole 300 ms.
+    let r = http(port, "POST", "/v1/subs/s/read", r#"{"wait":"300ms"}"#);
+    assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+    std::thread::sleep(Duration::from_millis(100));
+    let log = std::fs::read_to_string(s.dir.path().join("stderr.log")).unwrap();
+    let lines: Vec<serde_json::Value> = log
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let has = |target: &str, f: &dyn Fn(&serde_json::Value) -> bool| {
+        lines.iter().any(|v| v["target"] == target && f(v))
+    };
+    assert!(
+        has("loop::access", &|v| v["frontend"] == "unix"
+            && v["op"] == "Write"),
+        "{log}"
+    );
+    assert!(
+        has("loop::access", &|v| v["path"] == "/v1/subs"
+            && v["token"] == "anonymous"),
+        "{log}"
+    );
+    assert!(
+        has("loop::slow", &|v| v["path"] == "/v1/subs/s/read"
+            && v["level"] == "WARN"),
+        "{log}"
+    );
+    assert!(
+        !has("loop::slow", &|v| v["path"] == "/v1/subs"),
+        "fast requests aren't slow: {log}"
+    );
+}
+
+#[test]
+fn periodic_retention_sweep() {
+    let s = Server::start(&["storage.retention_sweep_secs=1"]);
+    // Written already past its max age: a write never drops its own entry.
+    s.ok(&["set", "old", "10s ago", "--history", "--max-age", "1s"]);
+    assert_eq!(s.run(&["get", "old"]).0, 0);
+    let t = std::time::Instant::now();
+    while s.run(&["get", "old"]).0 == 0 {
+        assert!(t.elapsed() < Duration::from_secs(5), "never swept");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(s.run(&["get", "old"]).0, 3);
 }

@@ -443,3 +443,44 @@ async fn pipelined_writes_get_their_own_results() {
     let v = s.db.view();
     assert!(v.get("m/299/3").is_some() && v.get("m/3/1").is_none());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn socket_uses_configured_limits() {
+    let s = server(|c| {
+        c.limits.batch_max_ops = 3;
+        c.limits.txn_max_ops = 2;
+        c.limits.list_max = 2;
+    })
+    .await;
+    let c = Client::connect(&s.path, None).await.unwrap();
+    let ops = |n: usize| {
+        (0..n)
+            .map(|i| set(&format!("{{t}}{i}"), 1, false))
+            .collect::<Vec<_>>()
+    };
+    c.write(ops(3), Durability::Default).await.unwrap();
+    assert_eq!(
+        c.write(ops(4), Durability::Default)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::TooLarge
+    );
+    let txn = Op::Txn {
+        conds: vec![],
+        ops: ops(3),
+    };
+    assert_eq!(
+        c.write_one(txn, Durability::Default)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::TooLarge
+    );
+    let (keys, next) = c.keys("", None, 100).await.unwrap();
+    assert_eq!(
+        (keys.len(), next.is_some()),
+        (2, true),
+        "capped at list_max"
+    );
+}

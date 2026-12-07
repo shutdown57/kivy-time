@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use loop_core::{Cursor, Db, DurabilityMode, Error, HistoryQuery, Overflow, Results};
+use loop_core::{Cursor, Db, DurabilityMode, Error, HistoryQuery, Op, Overflow, Results};
 use loop_proto::{
     Code, Durability, Frame, Request, Response, VERSION, Welcome, WireError, check_len,
 };
@@ -30,6 +30,14 @@ pub struct Ctx {
     pub value_max: u32,
     /// Plain-watch queue per stream (`[events] subscriber_queue`).
     pub queue: usize,
+    /// `[limits] list_max`, `batch_max_ops`, `txn_max_ops`.
+    pub list_max: u32,
+    pub batch_max: u32,
+    pub txn_max: u32,
+    /// `[log] access_log`.
+    pub access_log: bool,
+    /// `[log] slow_op_ms` (0 = off).
+    pub slow_op: Option<Duration>,
 }
 
 impl Ctx {
@@ -42,6 +50,11 @@ impl Ctx {
             key_max: cfg.limits.key_max_bytes,
             value_max: cfg.limits.value_max_bytes,
             queue: cfg.events.subscriber_queue.max(1) as usize,
+            list_max: cfg.limits.list_max,
+            batch_max: cfg.limits.batch_max_ops,
+            txn_max: cfg.limits.txn_max_ops,
+            access_log: cfg.log.access_log,
+            slow_op: (cfg.log.slow_op_ms > 0).then(|| Duration::from_millis(cfg.log.slow_op_ms)),
         }
     }
 }
@@ -184,6 +197,7 @@ async fn conn(
         refuse(s, WireError::new(Code::Forbidden, "peer not allowed")).await;
         return Ok(());
     }
+    let uid = s.peer_cred().ok().map(|c| c.uid());
     let (rd, wr) = s.into_split();
     let mut rd = BufReader::new(rd);
     let (tx, rx) = mpsc::channel::<Vec<u8>>(1024);
@@ -298,9 +312,12 @@ async fn conn(
                 let (ctx, tx, infl, s) = (ctx.clone(), tx.clone(), inflight.clone(), sem.clone());
                 // Held across spawn + insert, so the task's own removal comes after.
                 let mut g = inflight.lock().expect("inflight");
+                let kind = f.kind;
                 let h = tasks.spawn(async move {
+                    let t = std::time::Instant::now();
                     handle(&ctx, id, req, &tx, s).await;
                     infl.lock().expect("inflight").ids.remove(&id);
+                    log_request(&ctx, kind, uid, t.elapsed());
                 });
                 g.ids.insert(id, (h, sem));
             }
@@ -319,6 +336,51 @@ async fn conn(
     result
 }
 
+/// `[limits] batch_max_ops` per `Write`, `txn_max_ops` per transaction
+/// (ops plus conditions), as the HTTP API checks them.
+fn write_limits(ctx: &Ctx, ops: &[Op]) -> Result<(), WireError> {
+    if ops.len() > ctx.batch_max as usize {
+        return Err(WireError::new(
+            Code::TooLarge,
+            format!(
+                "{} ops in one write; limits.batch_max_ops is {}",
+                ops.len(),
+                ctx.batch_max
+            ),
+        ));
+    }
+    for op in ops {
+        if let Op::Txn { conds, ops } = op
+            && conds.len() + ops.len() > ctx.txn_max as usize
+        {
+            return Err(WireError::new(
+                Code::TooLarge,
+                format!(
+                    "{} ops and conditions in one transaction; limits.txn_max_ops is {}",
+                    conds.len() + ops.len(),
+                    ctx.txn_max
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The access log (`log.access_log`) and slow-request log (`log.slow_op_ms`).
+fn log_request(ctx: &Ctx, kind: u8, uid: Option<u32>, took: Duration) {
+    let op = loop_proto::request_name(kind);
+    if ctx.access_log {
+        tracing::info!(target: "loop::access", frontend = "unix", op, uid, us = took.as_micros());
+    }
+    // Watch streams stay open by design.
+    if let Some(slow) = ctx.slow_op
+        && took >= slow
+        && op != "Watch"
+    {
+        tracing::warn!(target: "loop::slow", frontend = "unix", op, uid, ms = took.as_millis(), "slow request");
+    }
+}
+
 fn err(e: &Error) -> Response {
     Response::Error(WireError::from(e))
 }
@@ -333,7 +395,7 @@ fn results(rs: Results) -> Response {
 
 async fn handle(ctx: &Ctx, id: u32, req: Request, tx: &Tx, credit: Option<Arc<Semaphore>>) {
     let db = &ctx.db;
-    let lim = |n: u32| (n as usize).clamp(1, 10_000);
+    let lim = |n: u32| (n as usize).clamp(1, ctx.list_max.max(1) as usize);
     let resp = match req {
         Request::Write { durability, ops } => {
             let d = match durability {
@@ -342,7 +404,10 @@ async fn handle(ctx: &Ctx, id: u32, req: Request, tx: &Tx, credit: Option<Arc<Se
                 Durability::Group => DurabilityMode::Group,
                 Durability::Sync => DurabilityMode::Sync,
             };
-            results(db.submit(ops, d).await)
+            match write_limits(ctx, &ops) {
+                Err(e) => Response::Error(e),
+                Ok(()) => results(db.submit(ops, d).await),
+            }
         }
         Request::Get { key } => {
             Response::Key(db.view().get(&key).map(|ke| (key.clone(), (*ke).clone())))

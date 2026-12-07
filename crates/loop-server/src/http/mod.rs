@@ -52,6 +52,8 @@ pub struct App {
     /// Plain-watch queue per stream.
     pub queue: usize,
     pub access_log: bool,
+    /// `log.slow_op_ms` (0 = off).
+    pub slow_op: Option<Duration>,
     pub tokens: Tokens,
     idem: idem::Store,
     requests: Semaphore,
@@ -92,6 +94,7 @@ impl App {
             durability: crate::db::durability(cfg),
             queue: cfg.events.subscriber_queue.max(1) as usize,
             access_log: cfg.log.access_log,
+            slow_op: (cfg.log.slow_op_ms > 0).then(|| Duration::from_millis(cfg.log.slow_op_ms)),
             tokens: Tokens::new(&cfg.auth.tokens),
             idem: idem::Store::new(Duration::from_secs(cfg.http.idempotency_ttl_secs)),
             requests: Semaphore::new(cfg.http.max_concurrent_requests as usize),
@@ -115,7 +118,16 @@ impl App {
                 Err(e) => tracing::warn!("reload: keeping the old certificate: {e}"),
             }
         }
-        self.config.store(Arc::new(cfg.clone()));
+        // The running config with what the reload applied: settings that need
+        // a restart keep their running values.
+        let mut c = (**self.config.load()).clone();
+        c.auth.tokens.clone_from(&cfg.auth.tokens);
+        c.log.level.clone_from(&cfg.log.level);
+        if self.tls.is_some() && matches!(tls::load(&cfg.http), Ok(Some(_))) {
+            c.http.tls_cert.clone_from(&cfg.http.tls_cert);
+            c.http.tls_key.clone_from(&cfg.http.tls_key);
+        }
+        self.config.store(Arc::new(c));
     }
 
     /// A single-use ticket for `p` (browsers can't send headers with
@@ -348,9 +360,27 @@ async fn request_id(State(st): State<St>, req: Request, next: Next) -> Response 
     if let Ok(v) = HeaderValue::from_str(&id) {
         resp.headers_mut().insert("x-request-id", v);
     }
+    let took = t.elapsed();
+    let token = resp
+        .extensions()
+        .get::<Caller>()
+        .map_or("-", |c| &*c.0)
+        .to_owned();
     if st.access_log {
         // The path only: query strings may carry tickets (P9b).
-        tracing::info!(target: "loop::access", %method, path, status = resp.status().as_u16(), us = t.elapsed().as_micros(), request_id = %id, trace_id = %trace);
+        tracing::info!(target: "loop::access", %method, path, status = resp.status().as_u16(), us = took.as_micros(), token, request_id = %id, trace_id = %trace);
+    }
+    // Streams stay open by design: only request/response routes count.
+    let streaming = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|v| v.as_bytes().starts_with(b"text/event-stream"))
+        || resp.status() == axum::http::StatusCode::SWITCHING_PROTOCOLS;
+    if let Some(slow) = st.slow_op
+        && took >= slow
+        && !streaming
+    {
+        tracing::warn!(target: "loop::slow", %method, path, status = resp.status().as_u16(), ms = took.as_millis(), token, request_id = %id, "slow request");
     }
     resp
 }
@@ -381,9 +411,16 @@ async fn authenticate(
         })?,
         None => st.tokens.check(h)?,
     };
+    let name = Caller(p.name.clone());
     req.extensions_mut().insert(p);
-    Ok(next.run(req).await)
+    let mut resp = next.run(req).await;
+    resp.extensions_mut().insert(name);
+    Ok(resp)
 }
+
+/// The token name, for the access and slow-request logs.
+#[derive(Clone)]
+struct Caller(Arc<str>);
 
 /// Concurrency limit and timeout, for request/response routes only.
 async fn limit(State(st): State<St>, req: Request, next: Next) -> Result<Response, ApiError> {

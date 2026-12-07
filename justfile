@@ -10,7 +10,7 @@ lint:
 test:
     cargo nextest run --workspace --no-tests=pass
     cargo test --workspace --doc
-    cargo test -p loop-core --features failpoints --test store_failpoints
+    cargo test -p loop-core --features failpoints --test store_failpoints --test wal_warnings
 
 deny:
     cargo deny check

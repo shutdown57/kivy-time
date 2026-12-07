@@ -562,18 +562,29 @@ impl Wal {
 
     /// Blocks while too much is written but not yet synced.
     pub(crate) fn stall(&self) {
+        static WARNED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let mut g = self.shared.lock();
+        let mut since: Option<Instant> = None;
         while g.failed.is_none()
             && (g.written_bytes - g.durable_bytes > self.limits.max_unflushed_bytes
                 || g.oldest_unsynced
                     .is_some_and(|t| t.elapsed() > self.limits.max_unflushed_age))
         {
+            since.get_or_insert_with(Instant::now);
             g = self
                 .shared
                 .done
                 .wait_timeout(g, Duration::from_millis(1))
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
+        }
+        if let Some(t) = since
+            && every_10s(&WARNED)
+        {
+            tracing::warn!(
+                ms = t.elapsed().as_millis(),
+                "writes stalled: durability.max_unflushed_bytes / max_unflushed_age_ms reached (the disk is behind)"
+            );
         }
     }
 
@@ -717,7 +728,35 @@ fn write_at(f: &File, buf: &[u8], offset: u64) -> io::Result<()> {
     f.write_all_at(buf, offset)
 }
 
+/// An `fdatasync` this slow is logged at `warn`.
+const SLOW_SYNC: Duration = Duration::from_millis(500);
+
+/// True at most once per 10 s per `slot` (for warnings that could flood).
+fn every_10s(slot: &std::sync::atomic::AtomicU64) -> bool {
+    use std::sync::atomic::Ordering;
+    let now = Nanos::now().0.cast_unsigned() / 1_000_000_000;
+    let last = slot.load(Ordering::Relaxed);
+    now >= last + 10
+        && slot
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+}
+
 fn sync_data(f: &File) -> io::Result<()> {
+    static WARNED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let t = Instant::now();
+    let r = sync_data_raw(f);
+    let took = t.elapsed();
+    if took >= SLOW_SYNC && every_10s(&WARNED) {
+        tracing::warn!(
+            ms = took.as_millis(),
+            "slow WAL fdatasync (the disk is slow or busy)"
+        );
+    }
+    r
+}
+
+fn sync_data_raw(f: &File) -> io::Result<()> {
     fail::fail_point!("wal-fsync", |_| Err(io::Error::from_raw_os_error(5))); // EIO
     #[cfg(feature = "io-uring")]
     if uring()

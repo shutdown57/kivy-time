@@ -342,6 +342,9 @@ pub struct Storage {
     /// WAL writes and syncs through io_uring (needs the `io-uring` build
     /// feature; falls back to std I/O when the kernel refuses).
     pub io_uring: bool,
+    /// Drop entries past `max_age` and trim retained events every this many
+    /// seconds, even when nothing is written or fires. 0 = only on write/fire.
+    pub retention_sweep_secs: u64,
 }
 
 impl Default for Storage {
@@ -355,6 +358,7 @@ impl Default for Storage {
             snapshots_keep: 2,
             vlog_threshold_bytes: 4096,
             io_uring: false,
+            retention_sweep_secs: 60,
         }
     }
 }
@@ -371,7 +375,6 @@ pub enum DurabilityMode {
 #[serde(deny_unknown_fields, default)]
 pub struct Durability {
     pub default: DurabilityMode,
-    pub flush_interval_ms: u64,
     pub max_unflushed_bytes: u64,
     pub max_unflushed_age_ms: u64,
 }
@@ -380,7 +383,6 @@ impl Default for Durability {
     fn default() -> Self {
         Self {
             default: DurabilityMode::Async,
-            flush_interval_ms: 1,
             max_unflushed_bytes: 64 << 20,
             max_unflushed_age_ms: 100,
         }
@@ -730,9 +732,6 @@ impl Config {
             if self.resp.tls_cert.is_some() != self.resp.tls_key.is_some() {
                 return bad("resp.tls_cert and resp.tls_key go together".into());
             }
-        }
-        if self.durability.flush_interval_ms == 0 {
-            return bad("durability.flush_interval_ms: must be at least 1".into());
         }
         Ok(())
     }

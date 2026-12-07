@@ -1046,3 +1046,39 @@ fn value_only_writes_generate_keys() {
     assert_eq!(b.header("idempotent-replayed"), Some("true"));
     post("/v1/keys?prefix=logs/x", &i, &json!({"value": 9})).problem(422, "UNPROCESSABLE");
 }
+
+#[test]
+fn reload_applies_only_live_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = Config::default();
+    cfg.server.data_dir = Some(dir.path().join("data"));
+    cfg.storage.shards = 1;
+    cfg.storage.wal_segment_bytes = 1 << 20;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let c = cfg.clone();
+        let db = tokio::task::spawn_blocking(move || {
+            loop_server::db::open(&c, RecoveryMode::default())
+                .unwrap()
+                .0
+        })
+        .await
+        .unwrap();
+        let (_stop, rx) = watch::channel(false);
+        let app = http::App::new(Arc::new(db), &cfg, rx, None).unwrap();
+        let mut new = cfg.clone();
+        new.auth.tokens.push(token("t", &["read"], 0).1);
+        new.log.level = "debug".into();
+        new.http.max_concurrent_requests += 1; // needs a restart
+        new.storage.shards = 7; // needs a restart
+        app.reload(&new);
+        let eff = app.config.load();
+        assert_eq!(eff.auth.tokens.len(), 1);
+        assert_eq!(eff.log.level, "debug");
+        assert_eq!(
+            eff.http.max_concurrent_requests,
+            cfg.http.max_concurrent_requests
+        );
+        assert_eq!(eff.storage.shards, 1);
+    });
+}

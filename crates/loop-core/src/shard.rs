@@ -2,6 +2,7 @@
 //! channel; reads go straight to the shards' published snapshots.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
@@ -137,6 +138,7 @@ pub struct Db {
     router: Arc<EventRouter>,
     scheduler: Option<Scheduler>,
     pub(crate) live: crate::subs::Live,
+    over_budget: Arc<AtomicBool>,
     _dir: DataDir,
 }
 
@@ -213,6 +215,7 @@ impl Db {
             router,
             scheduler: None,
             live: crate::subs::Live::default(),
+            over_budget: Arc::default(),
             _dir: dir,
         };
         if let (Some(sc), Some(wake)) = (&cfg.scheduler, wake) {
@@ -368,6 +371,11 @@ impl Db {
     /// `Unprocessable` for a cross-shard transaction; `InvalidArgument` for
     /// ops that are per shard (`RetentionSweep`).
     pub fn route(&self, op: &Op) -> Result<usize, Error> {
+        if self.over_budget.load(Ordering::Relaxed) && adds_data(op) {
+            return Err(Error::Overloaded(
+                "over limits.memory_budget_bytes: only deletes, acks and reads until memory is freed".into(),
+            ));
+        }
         match op {
             Op::Set { key, .. }
             | Op::Append { key, .. }
@@ -401,6 +409,13 @@ impl Db {
                 "per-shard ops (sweep, fire, subscriptions) go through submit_to or the Db subscription methods".into(),
             )),
         }
+    }
+
+    /// Set while the process is over its memory budget: `route` then refuses
+    /// ops that add data with `Overloaded`. The server samples memory and sets it.
+    #[must_use]
+    pub fn over_budget(&self) -> &Arc<AtomicBool> {
+        &self.over_budget
     }
 
     /// Applies ops, each in its shard; results come back in input order.
@@ -742,5 +757,14 @@ impl View {
                 entries: a.entries + b.entries,
                 pending: a.pending + b.pending,
             })
+    }
+}
+
+/// Ops refused while over the memory budget: they can grow the data.
+fn adds_data(op: &Op) -> bool {
+    match op {
+        Op::Set { .. } | Op::Append { .. } | Op::Repeat { .. } | Op::Load { .. } => true,
+        Op::Txn { ops, .. } => ops.iter().any(adds_data),
+        _ => false,
     }
 }

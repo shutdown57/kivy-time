@@ -498,3 +498,29 @@ async fn reshard_keeps_subscriptions() {
         assert!(v.shard(i).events().is_empty(), "the event log starts over");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sweep_trims_events_without_a_fire() {
+    let dir = tempfile::tempdir().unwrap();
+    let lim = Limits {
+        event_window_ns: 0,
+        ..Limits::default()
+    };
+    let count = |db: &Db| db.view().shard(0).events().after((0, 0)).count();
+    {
+        let db = open(dir.path(), lim);
+        db.sub_create("s", cfg(60_000)).await.unwrap();
+        fire(&db, &["a", "b"]).await;
+        for e in db.fetch("s", "w", 10).await.unwrap() {
+            assert!(db.ack("s", e.id).await.unwrap());
+        }
+        assert_eq!(count(&db), 2, "acked, but nothing fired since");
+        let r = db
+            .submit_to(0, vec![Op::RetentionSweep], DurabilityMode::Group)
+            .await;
+        assert!(r[0].is_ok(), "{r:?}");
+        assert_eq!(count(&db), 0, "the sweep trims them");
+    }
+    let db = open(dir.path(), lim);
+    assert_eq!(count(&db), 0, "and the trim was logged");
+}

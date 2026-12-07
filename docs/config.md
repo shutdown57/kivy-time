@@ -39,13 +39,13 @@ Durations and sizes are plain integers, with the unit in the key name (`_ms`, `_
 | `snapshots_keep` | `2` | Snapshots kept per shard. At least 1. |
 | `vlog_threshold_bytes` | `4096` | Memory engine: entry values this large or larger move to the value log at snapshot time (docs/durability.md). |
 | `io_uring` | `false` | WAL writes and syncs through io_uring. Needs a build with the `io-uring` feature. Falls back to std I/O with a warning when the kernel, a container's seccomp profile or systemd refuses io_uring. Benchmarks show no gain (docs/benchmarks.md). |
+| `retention_sweep_secs` | `60` | Every this many seconds, each shard drops entries past their key's `max_age` and trims retained events past `[events]` `replay_window_secs` that every subscription is done with. Without it both happen only when the shard is written or fires. `0` = off. |
 
 ## [durability]
 
 | Key | Default | Meaning |
 |---|---|---|
 | `default` | `"async"` | `async` (reply after `write()`), `group` (reply after the next `fdatasync`), or `sync`. Can be overridden per request. |
-| `flush_interval_ms` | `1` | The flusher syncs at least this often. |
 | `max_unflushed_bytes` | `67108864` | Writers stall when this much is written but not synced. |
 | `max_unflushed_age_ms` | `100` | …or when the oldest unsynced write is this old. This bounds `async` loss on power failure. |
 
