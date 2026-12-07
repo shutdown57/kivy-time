@@ -1316,6 +1316,7 @@ loop set|append|get|history|del|cas|exists|at|range|next|keys|defer|watch|ack|na
   5. **Clean-chroot PKGBUILD build (P15).** Needs devtools and root.
   6. **Linear write scaling to the core count (P5).** Linear to 4 shards, then it flattens (2.57M/s at 16).
   7. ~~Official Standard Webhooks check in CI (P10)~~ **done in P16c:** CI installs the package, and the test fails instead of skipping when `STANDARDWEBHOOKS_PYTHON` is set.
+- **Before tagging `v1.0.0`:** the repository has never been pushed (`origin/main` doesn't exist and there are no GitHub credentials here), so no CI job has run yet, P0's "CI passes on the first push" included. Order: push `main`, get every CI job green, then bump to 1.0.0 (release-plz PR, or a `chore: release` commit) and tag `v1.0.0`. The tag starts dist and the Docker workflows.
 
 ---
 
