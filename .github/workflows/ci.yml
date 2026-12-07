@@ -30,7 +30,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@nextest
+      # The webhook signature test checks against the official library.
+      - run: python3 -m venv "$RUNNER_TEMP/sw" && "$RUNNER_TEMP/sw/bin/pip" install standardwebhooks
       - run: cargo nextest run --workspace --no-tests=pass
+        env:
+          STANDARDWEBHOOKS_PYTHON: ${{ runner.temp }}/sw/bin/python
       - run: cargo test --workspace --doc
       - run: cargo test -p loop-core --features failpoints --test store_failpoints
       # io_uring path (falls back to std I/O where the runner refuses io_uring).
@@ -90,6 +94,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get install -y musl-tools
       - run: cargo test --workspace --target x86_64-unknown-linux-musl --features loop-cli/mimalloc
+
+  clients:
+    # redis-py, ioredis, go-redis v9, Jedis and redis-rs against the RESP
+    # frontend, each in its language's official image.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p loop-cli
+      - run: tests/clients/run.sh target/release/loop
 
   examples:
     runs-on: ubuntu-24.04

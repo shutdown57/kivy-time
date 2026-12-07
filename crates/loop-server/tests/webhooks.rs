@@ -192,7 +192,14 @@ fn official_verify(secret: &str, h: &HeaderMap, body: &[u8]) -> Option<bool> {
     match out.trim() {
         "ok" => Some(true),
         o if o.starts_with("bad") => Some(false),
-        _ => None, // package not installed
+        // Not installed: skip, unless CI asked for the check explicitly.
+        o => {
+            assert!(
+                std::env::var_os("STANDARDWEBHOOKS_PYTHON").is_none(),
+                "STANDARDWEBHOOKS_PYTHON is set but `standardwebhooks` didn't run: {o:?}"
+            );
+            None
+        }
     }
 }
 
