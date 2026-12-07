@@ -21,5 +21,15 @@ For lower and steadier lateness on Linux:
   is throttled; use it on an isolated CPU
 - PREEMPT_RT (mainline since 6.12) bounds the worst case further
 
+Fire decisions are made on the shard's writer thread, so anything that blocks
+the writer makes fires late. On **btrfs**, a `pwrite` to a file waits while
+another thread `fdatasync`s that same file (even with NOCOW): measured here,
+p99.9 0.9 ms, up to 8.5 ms, and up to tens of ms in the scheduler tests; a
+write to a different file never waits. The WAL flusher syncs the segment the
+writer is appending to, so with durable writes running, fires on btrfs can be
+late by an fsync. This hasn't been measured on ext4 or xfs yet; if fire
+lateness matters, check your filesystem with the scheduler benchmark
+(`docs/benchmarks.md`, P7) under write load.
+
 Other platforms use a plain condvar sleep (announced at startup); clock
 changes are noticed only at the next wake-up.

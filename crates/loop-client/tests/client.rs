@@ -403,3 +403,43 @@ async fn retry_gives_up_on_permanent_errors() {
         .unwrap();
     assert!(r[0].is_ok() && r[1].is_err());
 }
+
+/// Many writes in flight on one connection, some with invalid ops: each
+/// request gets exactly its own results, in order.
+#[tokio::test(flavor = "multi_thread")]
+async fn pipelined_writes_get_their_own_results() {
+    let s = server(|_| {}).await;
+    let c = Arc::new(Client::connect(&s.path, None).await.unwrap());
+    let too_long = "x".repeat(4096); // over limits.key_max_bytes
+    let calls = (0..300usize).map(|i| {
+        let (c, too_long) = (c.clone(), too_long.clone());
+        tokio::spawn(async move {
+            // Request i: i % 5 + 1 ops; the second op of every third request is invalid.
+            let n = i % 5 + 1;
+            let ops: Vec<Op> = (0..n)
+                .map(|j| {
+                    let key = if j == 1 && i % 3 == 0 {
+                        too_long.clone()
+                    } else {
+                        format!("m/{i}/{j}")
+                    };
+                    set(&key, 4_000_000_000_000_000_000, false)
+                })
+                .collect();
+            (i, n, c.write(ops, Durability::Async).await.unwrap())
+        })
+    });
+    for call in calls.collect::<Vec<_>>() {
+        let (i, n, rs) = call.await.unwrap();
+        assert_eq!(rs.len(), n, "request {i}");
+        for (j, r) in rs.iter().enumerate() {
+            assert_eq!(
+                r.is_err(),
+                j == 1 && i % 3 == 0,
+                "request {i} op {j}: {r:?}"
+            );
+        }
+    }
+    let v = s.db.view();
+    assert!(v.get("m/299/3").is_some() && v.get("m/3/1").is_none());
+}

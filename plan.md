@@ -1277,6 +1277,24 @@ loop set|append|get|history|del|cas|exists|at|range|next|keys|defer|watch|ack|na
   - **`cargo deny` had been failing** (never run locally; the CI job would have failed): `crc32fast` arrives through `flate2` (now allowed only via that wrapper), 0BSD and CDLA-Permissive-2.0 weren't on the allow-list, and path dependencies between our own crates counted as wildcards. It passes now.
 - **Not done:** `cargo geiger` (only one module of ours uses `unsafe`, and it was reviewed by hand; dependencies' `unsafe` wasn't audited). Soak/chaos, performance work and v1.0 are next (P16b, P16c).
 
+**Built in P16b (rev 3): soak, chaos, performance.** Numbers are in docs/benchmarks.md (round-trip latency, plan targets, soak and chaos).
+- **Latency** (`loop-cli/tests/latency.rs`, the real server): socket get p99 21.6 µs (target < 30), HTTP get p99 49.2 µs (target < 200). Every plan target is met except RESP at `-P 16` (0.77M/s; 1.04M/s at `-P 64`).
+- **Soak** (`loop-cli/tests/soak.rs`, `LOOP_SOAK_SECS`): `soak_steady` runs mixed load (group writes, fires, a watch, a durable subscription, socket and HTTP reads) and fails on RSS or fd growth. 15 minutes instead of 24 h.
+  - A glibc build creeps (26 → 41 MiB) while entries and retained events stay flat. A jemalloc heap profile shows the live heap flat (263 KB of churn), and a mimalloc build levels off, so it's allocator retention, not a leak.
+  - Retained fired events (1 h window by default) cost about 330 bytes each.
+- **Chaos:**
+  - `soak_sigkill`: more than 120 SIGKILL/restart cycles in 5 minutes, no acknowledged write lost.
+  - `tests/chaos/enospc.sh`: a real full disk (tmpfs in an unprivileged user + mount namespace, no root, no VM). Clean errors, the server stays up, every acknowledged write survives a move to a bigger disk.
+  - The script's first version wrongly counted writes after the first failure as acknowledged, which looked like data loss. The WAL files showed the "lost" writes had failed on the full shard.
+- **btrfs fire lateness (open since P15):** explained, not fixed. A probe showed a `pwrite` waits while another thread `fdatasync`s the same file, even with NOCOW (p99.9 0.9 ms, max 8.5 ms). Writing to a different file never waits. Fire decisions run on the shard writer, so they inherit the wait. Documented in tuning.md; ext4/xfs not measured (no root to mount them).
+- **Tried and dropped:** merging pipelined socket `Write`s into one submit. About 50 requests shared each submit, but throughput stayed at about 270k ops/s, so the per-request cost is elsewhere. A regression test for per-request results under pipelining stays.
+- **Not done:**
+  - `perf`/flamegraphs: `perf` isn't installed.
+  - Tuning of imbl node layout and KeyId interning: nothing measured points at them.
+  - gungraun CI benches.
+  - LazyFS and slow-disk (dm-delay) chaos: need tools or root not present; never in a VM.
+  - The 24 h soak: the harness takes any length (`LOOP_SOAK_SECS=86400`).
+
 ---
 
 ## Testing strategy (applies to every phase)

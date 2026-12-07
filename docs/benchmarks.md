@@ -142,8 +142,8 @@ isolation (`cargo test --release -p loop-core --test scheduler -- --ignored --no
 
 The 1M ops/s target is met only with batching (`Write` takes many ops).
 With one op per request the cost is per request: client task, server task and
-one `submit` each. The planned fix (P16) is for the server to merge
-consecutive `Write` frames from a connection into one `submit`.
+one `submit` each. Merging consecutive `Write` frames into one `submit` was
+tried in P16 and didn't help (see "Plan targets (P16)").
 
 ## RESP: pipelined `LOOP.SET` (P11)
 
@@ -192,3 +192,73 @@ There is no difference. Each operation still waits for its own completion,
 and writes and syncs happen on different threads, so io_uring saves no
 syscalls here. `storage.io_uring` stays off by default and std I/O is the
 default build.
+
+## Round-trip latency (P16)
+
+`cargo test --release -p loop-cli --test latency -- --ignored --nocapture`:
+the real `loop serve`, 10,000 keys, one `get` at a time, random keys, idle machine.
+
+| Path | p50 | p99 | p99.9 | Target (p99) |
+|---|---|---|---|---|
+| Unix socket (`loop-client`) | 8.5 µs | 21.6 µs | 59 µs | < 30 µs |
+| HTTP/1.1 keep-alive | 19.5 µs | 49.2 µs | 124 µs | < 200 µs |
+
+## Plan targets (P16)
+
+| Target | Result | Section |
+|---|---|---|
+| socket get < 30 µs p99 | 21.6 µs | Round-trip latency |
+| HTTP get < 200 µs p99 | 49.2 µs | Round-trip latency |
+| async writes 2–5M/s | 2.57M/s tmpfs, 1.6M/s SATA SSD | P5 |
+| group-commit writes ≥ 500k/s | 1.41M/s (8 shards) | P5 |
+| RESP ≥ 1M/s | 1.04M/s at `-P 64`, 0.77M/s at `-P 16` | RESP |
+| fire lateness p99 < 50 µs | 31–47 µs (tmpfs, no write load) | P7 |
+| recovery ≥ 1M records/s | 2.66M/s | P4 |
+
+One op per socket request stays at about 270k ops/s. Merging the writes
+pipelined on a connection into one submit was tried in P16: about 50 requests
+shared each submit, and throughput didn't move (264–267k before, 265–275k
+after), so the cost is per request (tasks, framing, the response channel), not
+per submit. The change was dropped. Finding the real cost needs a profiler
+(`perf` isn't installed on the bench machine).
+
+## Soak and chaos (P16)
+
+`LOOP_SOAK_SECS=900 cargo test --release -p loop-cli --test soak -- --ignored --nocapture`.
+
+**`soak_steady`:** the real server (4 shards, 4 MiB segments, fired events kept
+60 s). Four writers do `group` writes over 8,000 keys (every fifth write
+schedules a fire 1 s ahead), with one watch, one durable subscription
+(fetch + ack), and socket and HTTP reads. RSS, fds and the server's own
+`loop_entries` / `loop_events_retained` are sampled every 5 s.
+
+| Run | Writes | RSS | fds |
+|---|---|---|---|
+| 15 min, glibc malloc | 718k | 26 → 41 MiB, slow climb | 30, flat |
+| 14 min, `--features mimalloc` | 675k | 49 → 54–58 MiB, flat after 5 min | 30, flat |
+
+Entries (8,000) and retained events (about 9.5k) stay flat in both runs.
+A jemalloc heap profile of the glibc build's workload shows the live heap
+growing 263 KB over 8 minutes (normal copy-on-write churn), so the glibc
+climb is allocator retention, not a leak. The Docker image uses
+mimalloc. Under this load, get p99 is 100–200 µs on the socket and
+0.2–0.4 ms over HTTP (a new HTTP connection per request).
+
+With the default 1-hour replay window, RSS grows by about 330 bytes per
+retained fired event until the window or `events.replay_max_events` caps it.
+
+**`soak_sigkill`:** the same writers while the server is SIGKILLed every
+0.5–3 s and restarted. After each restart, every key must hold at least its
+last acknowledged value. 5 minutes: more than 120 kills, no acknowledged write
+lost. (`crates/loop-core/tests/crash.rs` covers the same at the store level.)
+
+**ENOSPC** (`tests/chaos/enospc.sh`, no root: a 48 MiB tmpfs in a user + mount
+namespace). 300 KB values until the disk is full:
+
+- Failing writes return `UNAVAILABLE: WAL write failed: No space left on device`.
+- The server stays up, and writes to shards that still have room keep succeeding.
+- After moving the data to a bigger filesystem and restarting, all 166
+  acknowledged writes are there, and new writes work.
+
+**Not run:** LazyFS (power-loss simulation) isn't installed, and a slow disk
+needs `dm-delay` (root). Both run only on a host prepared for them, never in a VM.
