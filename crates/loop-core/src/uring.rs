@@ -54,13 +54,37 @@ fn run(e: &squeue::Entry) -> Option<io::Result<i32>> {
             }
         }
         let ring = r.as_mut().expect("just made");
-        // SAFETY: the entry's buffer and fd outlive the op: the caller
-        // keeps them borrowed until `submit_and_wait` returns below.
+        // SAFETY: the entry's buffer and fd outlive the op: the caller keeps
+        // them borrowed until this function returns, and it returns only
+        // once the kernel is done with the entry (completed, or never taken).
         if unsafe { ring.submission().push(e) }.is_err() {
             return Some(Err(io::Error::other("io_uring submission queue full")));
         }
-        if let Err(err) = ring.submit_and_wait(1) {
-            return Some(Err(err));
+        loop {
+            let waited = (|| {
+                fail::fail_point!("uring-wait", |v| Err(match v.as_deref() {
+                    Some("eintr") => io::Error::from(io::ErrorKind::Interrupted),
+                    _ => io::Error::from_raw_os_error(16), // EBUSY
+                }));
+                ring.submit_and_wait(1)
+            })();
+            match waited {
+                Ok(_) => break,
+                // A signal: the entry may already be in flight. Wait again.
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                // The kernel never took the entry: drop the ring with it, so
+                // a later call can't submit it after the buffer is gone.
+                Err(err) if !ring.submission().is_empty() => {
+                    *r = None;
+                    return Some(Err(err));
+                }
+                // The entry is in flight and we can't wait for it: returning
+                // (or unwinding) would free a buffer the kernel still uses.
+                Err(err) => {
+                    tracing::error!(error = %err, "io_uring wait failed with an op in flight; aborting");
+                    std::process::abort();
+                }
+            }
         }
         let res = ring.completion().next().map(|c| c.result())?;
         if res == -libc_enosys() || res == -libc_einval() {
@@ -119,6 +143,47 @@ pub(crate) fn sync_data(f: &File) -> Option<io::Result<()>> {
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::FileExt;
+
+    fn file(t: &tempfile::TempDir) -> std::fs::File {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(t.path().join("f"))
+            .unwrap()
+    }
+
+    /// A failed wait never leaves a queued entry behind for a later call to
+    /// submit (after its buffer is gone), and an interrupted wait is retried.
+    #[cfg(feature = "failpoints")]
+    #[test]
+    fn failed_waits_leave_nothing_queued() {
+        let scenario = fail::FailScenario::setup();
+        let t = tempfile::tempdir().unwrap();
+        let f = file(&t);
+        if super::write_at(&f, b"probe", 0).is_none() {
+            eprintln!("io_uring unavailable here");
+            return;
+        }
+        fail::cfg("uring-wait", "1*return(eintr)").unwrap();
+        super::write_at(&f, b"after eintr", 0).unwrap().unwrap();
+        fail::cfg("uring-wait", "1*return(ebusy)").unwrap();
+        let stale = vec![b'X'; 64];
+        assert!(super::write_at(&f, &stale, 100).unwrap().is_err());
+        drop(stale);
+        // The next op runs on a fresh ring: the failed write never lands.
+        super::write_at(&f, b"next", 200).unwrap().unwrap();
+        let mut back = vec![0; 204];
+        f.read_exact_at(&mut back, 0).unwrap();
+        assert_eq!(&back[..11], b"after eintr");
+        assert!(
+            back[100..164].iter().all(|&b| b == 0),
+            "failed write landed"
+        );
+        assert_eq!(&back[200..], b"next");
+        scenario.teardown();
+    }
 
     #[test]
     fn writes_and_syncs() {

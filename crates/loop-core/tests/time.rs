@@ -213,6 +213,8 @@ fn scales() {
     assert_eq!(f(start("2019-04-06T23:59:42Z"), "gps-week"), "2048,0");
     assert!(parse("gps:1,604800", &opts()).is_err());
     assert!(parse("gps:-1,0", &opts()).is_err());
+    // Found by fuzzing: a huge week overflowed (panic in debug, wrapped in release).
+    assert!(parse(&format!("gps:{},0", "6".repeat(30)), &opts()).is_err());
     let before = format(
         Nanos(start("1979-01-01T00:00Z")),
         &Format::GpsWeek,

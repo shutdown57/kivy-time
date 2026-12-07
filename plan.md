@@ -1254,6 +1254,29 @@ loop set|append|get|history|del|cas|exists|at|range|next|keys|defer|watch|ack|na
   - threat model in docs/security.md (OWASP API Top 10 mapping)
 - **v1.0:** every "done when" passes, docs complete, release-plz 1.0.0, tag `v1.0.0`.
 
+**Built in P16a (rev 3): fuzzing, linearizability, security review.**
+- **Fuzzing** (`fuzz/`, its own workspace, nightly + cargo-fuzz): frame, handshake, resp, wal, snapshot, cron, time_parse, http_json.
+  - WAL and snapshot targets start behind the CRC (a fuzzer can't forge one) and drive the public `codec::Dec` record decoders.
+  - frame and wal also check that decode → encode → decode is stable.
+  - `fuzz.yml` runs each target for 10 minutes nightly. The minimized corpus (~10k files, 1.3 MB) is committed. `just fuzz [secs]` runs them locally.
+  - The first minute found 3 real bugs plus 1 wrong target assertion (`next_civil` is at-or-after); each fix has a regression test:
+    - **`unhex` panicked on a multi-byte char** (any HTTP client could trigger it), and it accepted `+f` as a hex byte.
+    - **A huge `gps:WEEK,SOW` overflowed:** a panic in debug, a silently wrapped time in release.
+    - **RESP inline commands** were limited by length but not by argument count.
+  - After the fixes, 3 minutes per target found nothing (2 to 11 M runs each).
+- **Linearizability** (`crates/loop-client/tests/lin.rs`, stateright `LinearizabilityTester`, custom get/set/cas register spec):
+  - 3 clients × 6 ops per round over 100 rounds, against a real server over the socket.
+  - The test asserts the histories exercised both CAS outcomes and real reads. On the first try only 11 of 467 CAS succeeded; the value domain was narrowed to fix that.
+  - Mutation check: a stale read is caught in 0.01 s.
+  - Rounds stay small because rejecting a history means trying every order: 4 × 12 never finished rejecting.
+- **Security review:**
+  - **The one `unsafe` block (io_uring) could free a buffer still owned by the kernel.** A failed or interrupted `submit_and_wait` returned with the entry still queued or in flight; the next call on that thread's ring submitted it and consumed its completion. Now `EINTR` is retried, an entry the kernel never took is dropped with the ring, and an entry in flight whose wait fails aborts the process. A failpoint regression test fails without the fix.
+  - Token handling (sha256 at rest, constant-time comparison against every entry), the SSRF matrix (incl. mapped, 6to4 and NAT64 IPv6, DNS rebinding, no redirects) and input limits were reviewed: no changes needed.
+  - **The socket has no token or scope checks:** peer credentials grant full access. Documented as the design (like PostgreSQL `peer` auth). `docs/protocol.md` had said tokens would come "in P9".
+  - `docs/security.md`: trust boundaries, defenses, OWASP API Top 10 (2023) mapping, and what isn't covered (mTLS, encryption at rest, audit log).
+  - **`cargo deny` had been failing** (never run locally; the CI job would have failed): `crc32fast` arrives through `flate2` (now allowed only via that wrapper), 0BSD and CDLA-Permissive-2.0 weren't on the allow-list, and path dependencies between our own crates counted as wildcards. It passes now.
+- **Not done:** `cargo geiger` (only one module of ours uses `unsafe`, and it was reviewed by hand; dependencies' `unsafe` wasn't audited). Soak/chaos, performance work and v1.0 are next (P16b, P16c).
+
 ---
 
 ## Testing strategy (applies to every phase)

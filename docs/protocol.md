@@ -41,7 +41,7 @@ Welcome { ver u16, features u64, max_frame u32, key_max u32, value_max u32, serv
 - A version range that does not include 1 gets `UNPROCESSABLE`.
 - Any other first frame gets `INVALID_ARGUMENT`.
 - The connection closes after an `Error` here.
-- On the Unix socket the peer is checked with `SO_PEERCRED` (`[unix] peer_uids`, `peer_gid`). A refused peer gets `FORBIDDEN`. The token is accepted but not checked; tokens arrive with the HTTP API (P9).
+- On the Unix socket the peer is checked with `SO_PEERCRED` (`[unix] peer_uids`, `peer_gid`). A refused peer gets `FORBIDDEN`. The token is accepted but not checked: an allowed peer has full access. Tokens and scopes apply to HTTP and RESP ([security.md](security.md)).
 
 ## Requests and responses
 

@@ -1,6 +1,6 @@
 default: ci
 
-ci: lint test deny
+ci: lint test deny hygiene
 
 lint:
     cargo fmt --all --check
@@ -14,3 +14,13 @@ test:
 
 deny:
     cargo deny check
+
+# Each fuzz target for SECS seconds (needs nightly and cargo-fuzz).
+fuzz secs="60":
+    cd fuzz && for t in frame handshake resp wal snapshot cron time_parse http_json; do \
+        cargo +nightly fuzz run $t -- -max_total_time={{secs}} -rss_limit_mb=2048 || exit 1; done
+
+# typos, unused dependencies.
+hygiene:
+    typos
+    cargo shear

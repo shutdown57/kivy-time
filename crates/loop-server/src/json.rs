@@ -278,10 +278,14 @@ pub fn unhex(s: &str) -> Result<Vec<u8>, String> {
     if !s.len().is_multiple_of(2) {
         return Err("hex text of odd length".into());
     }
-    (0..s.len())
-        .step_by(2)
-        .map(|i| {
-            u8::from_str_radix(&s[i..i + 2], 16).map_err(|_| format!("bad hex {:?}", &s[i..i + 2]))
+    // Bytes, not str slices: a multi-byte char must be an error, not a panic.
+    let nib = |c: u8| char::from(c).to_digit(16);
+    s.as_bytes()
+        .chunks(2)
+        .map(|p| match (nib(p[0]), nib(p[1])) {
+            #[allow(clippy::cast_possible_truncation)] // two hex digits < 256
+            (Some(h), Some(l)) => Ok((h * 16 + l) as u8),
+            _ => Err(format!("bad hex {:?}", String::from_utf8_lossy(p))),
         })
         .collect()
 }
@@ -348,5 +352,9 @@ mod tests {
         assert!(parse_value(&json!("x"), Some("int")).is_err());
         assert!(parse_value(&json!(1), Some("nope")).is_err());
         assert!(unhex("abc").is_err() && unhex("zz").is_err());
+        // Found by fuzzing: a multi-byte char panicked; a sign was accepted.
+        assert!(unhex("\u{5ce}7").is_err());
+        assert!(unhex("+f").is_err());
+        assert_eq!(unhex("00fFa1").unwrap(), [0, 255, 161]);
     }
 }

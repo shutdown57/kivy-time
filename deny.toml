@@ -8,7 +8,8 @@ yanked = "deny"
 [licenses]
 version = 2
 # BSL-1.0: xxhash-rust (snapshot checksums)
-allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "MPL-2.0", "BSL-1.0"]
+# 0BSD: varint-rs (fjall). CDLA-Permissive-2.0: the Mozilla CA roots data (reqwest).
+allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "MPL-2.0", "BSL-1.0", "0BSD", "CDLA-Permissive-2.0"]
 
 [licenses.private]
 ignore = true
@@ -16,9 +17,11 @@ ignore = true
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# Our own crates depend on each other by path (none is published).
+allow-wildcard-paths = true
 deny = [
     { crate = "im", reason = "RUSTSEC-2026-0248 unmaintained, RUSTSEC-2023-0126 unsound; use imbl" },
-    { crate = "crc32fast", reason = "CRC32/IEEE, not CRC32C; use crc32c" },
+    { crate = "crc32fast", reason = "CRC32/IEEE, not CRC32C; use crc32c", wrappers = ["flate2"] },
     { crate = "rio", reason = "RUSTSEC-2020-0021" },
     { crate = "tokio-uring", reason = "stale; use io-uring" },
     { crate = "kanal", reason = "stale" },

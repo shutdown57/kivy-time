@@ -54,11 +54,14 @@ pub fn parse(b: &[u8], l: &Limits) -> Result<Option<Command>, String> {
             return Err("too big inline request".into());
         }
         let line = b[..end].strip_suffix(b"\r").unwrap_or(&b[..end]);
-        let args = line
+        let args: Vec<_> = line
             .split(|c| *c == b' ' || *c == b'\t')
             .filter(|a| !a.is_empty())
             .map(<[u8]>::to_vec)
             .collect();
+        if args.len() > l.items {
+            return Err("too many arguments".into());
+        }
         return Ok(Some((args, end + 1)));
     }
     let Some((n, mut at)) = line_int(b, 1)? else {
@@ -206,6 +209,15 @@ mod tests {
         items: 100,
         inline: 64,
     };
+
+    #[test]
+    fn inline_respects_the_item_limit() {
+        // Found by fuzzing: inline commands were only limited by length.
+        let line = format!("{}\n", "a ".repeat(31));
+        let l = Limits { items: 30, ..L };
+        assert!(parse(line.as_bytes(), &l).is_err());
+        assert_eq!(parse(line.as_bytes(), &L).unwrap().unwrap().0.len(), 31);
+    }
 
     #[test]
     fn requests() {

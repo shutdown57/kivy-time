@@ -4,3 +4,6 @@
 __pycache__/
 packaging/compose/loop.toml
 *.cdx.xml
+fuzz/target
+fuzz/artifacts
+fuzz/coverage

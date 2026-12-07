@@ -271,7 +271,11 @@ fn scale_prefix(s: &str) -> Option<Result<Nanos, TimeError>> {
                 if !(0..scale::GPS_WEEK).contains(&sow) {
                     return Err(bad("seconds of week in 0..604800"));
                 }
-                scale::from_gps(week * scale::GPS_WEEK + sow)
+                let ns = week
+                    .checked_mul(scale::GPS_WEEK)
+                    .and_then(|w| w.checked_add(sow))
+                    .ok_or_else(|| bad("a GPS week in range"))?;
+                scale::from_gps(ns)
             })(),
             None => num(rest, NS, "gps:SECONDS").and_then(scale::from_gps),
         },

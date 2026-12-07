@@ -11,6 +11,7 @@ publish = false
 repository = "https://github.com/shutdown57/kv-time"
 
 [workspace.dependencies]
+stateright = { version = "0.31", default-features = false }
 mimalloc = { version = "0.1", default-features = false }
 io-uring = "0.7"
 quick_cache = "0.6"
