@@ -14,11 +14,11 @@ use crate::{db, logging, unix};
 pub enum ServeError {
     #[error("logging: {0}")]
     Log(#[from] logging::LogError),
-    #[error("{0}")]
+    #[error(transparent)]
     Open(#[from] loop_core::OpenError),
     #[error("binding {path}: {err}")]
     Bind { path: String, err: std::io::Error },
-    #[error("{0}")]
+    #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error("{0}")]
     Tls(String),

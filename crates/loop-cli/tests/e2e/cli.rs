@@ -190,6 +190,11 @@ fn every_command_and_exit_code() {
 
     // Subscription, then a repeating key; watch gets its events.
     s.ok(&["subs", "create", "jobs", "--prefix", "tick"]);
+    assert_eq!(
+        s.run(&["subs", "dlq", "jobs", "--purge"]).0,
+        2,
+        "IDs needed"
+    );
     assert!(s.ok(&["subs", "list"]).contains("jobs"));
     s.ok(&[
         "set",
@@ -609,4 +614,20 @@ fn periodic_retention_sweep() {
         std::thread::sleep(Duration::from_millis(100));
     }
     assert_eq!(s.run(&["get", "old"]).0, 3);
+}
+
+#[test]
+fn fresh_watch_after_trim_does_not_warn() {
+    let s = Server::start(&["storage.shards=1", "events.replay_max_events=1"]);
+    for i in 0..3 {
+        s.ok(&["set", &format!("t{i}"), "+100ms", "--value", "x"]);
+    }
+    std::thread::sleep(Duration::from_millis(800));
+    let (code, out, err) = s.run(&["watch", "--count", "1"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("t2"), "the oldest retained event: {out}");
+    assert!(
+        !err.contains("warning"),
+        "a new watch missed nothing: {err}"
+    );
 }

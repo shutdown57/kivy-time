@@ -423,6 +423,69 @@ fn open_err(what: &str) -> impl FnOnce(fjall::Error) -> OpenError + '_ {
     move |e| OpenError::Corrupt(format!("fjall {what}: {e}"))
 }
 
+/// Offline check of a fjall data directory: every shard opens, and every key
+/// record and index entry reads back (fjall checks block checksums) and
+/// decodes. One line per finding; problems start with `ERROR`.
+///
+/// # Errors
+/// The database can't be opened.
+pub fn verify(dir: &std::path::Path, shards: u16) -> Result<Vec<String>, OpenError> {
+    let db = FjallStore::open_db(dir)?;
+    let mut out = Vec::new();
+    for shard in 0..shards {
+        let sp = match Spaces::open(&db, shard) {
+            Ok(sp) => sp,
+            Err(e) => {
+                out.push(format!("ERROR shard {shard}: keyspaces: {e}"));
+                continue;
+            }
+        };
+        let (st, _) = match FjallStore::open(&db, shard, Limits::default()) {
+            Ok(x) => x,
+            Err(e) => {
+                out.push(format!("ERROR shard {shard}: {e}"));
+                continue;
+            }
+        };
+        let want = st.view().stats();
+        let snap = db.snapshot();
+        let (mut keys, mut bad) = (0usize, 0usize);
+        for g in snap.iter(&sp.keys) {
+            match g.into_inner() {
+                Ok((k, v)) => match dec_key_entry(&v) {
+                    Ok(_) => keys += 1,
+                    Err(e) => {
+                        bad += 1;
+                        out.push(format!(
+                            "ERROR shard {shard}: key {:?}: {e}",
+                            String::from_utf8_lossy(&k)
+                        ));
+                    }
+                },
+                Err(e) => {
+                    bad += 1;
+                    out.push(format!("ERROR shard {shard}: reading keys: {e}"));
+                }
+            }
+        }
+        for (name, ks) in [("ids", &sp.ids), ("time", &sp.time), ("due", &sp.due)] {
+            for g in snap.iter(ks) {
+                if let Err(e) = g.into_inner() {
+                    out.push(format!("ERROR shard {shard}: reading {name}: {e}"));
+                }
+            }
+        }
+        if bad == 0 && keys != want.keys {
+            out.push(format!(
+                "ERROR shard {shard}: {keys} key records, the shard's count says {}",
+                want.keys
+            ));
+        }
+        out.push(format!("shard {shard}: rev {}, {keys} keys", want.rev));
+    }
+    Ok(out)
+}
+
 impl FjallStore {
     /// Opens the shared database of a data directory.
     ///

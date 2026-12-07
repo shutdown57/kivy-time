@@ -180,6 +180,22 @@ fn admin_reshard() {
     let out = ok(&["admin", "reshard", "--shards", "3", "--data-dir", dir]);
     assert!(out.contains("300 keys moved from 2 to 3 shards"), "{out}");
     assert!(ok(&["admin", "verify", "--data-dir", dir]).contains("shard 2:"));
+    let gone = d.path().join("nope");
+    let o = run(
+        &[
+            "admin",
+            "reshard",
+            "--shards",
+            "2",
+            "--data-dir",
+            gone.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert!(
+        !o.status.success() && !gone.exists(),
+        "no data dir: refused, nothing created"
+    );
 }
 
 #[test]
@@ -281,6 +297,65 @@ fn serve_wal_recovery() {
         assert!(child.try_wait().unwrap().is_none(), "server exited");
         std::thread::sleep(Duration::from_millis(10));
     }
+    // A second server on the same directory: one clear message, not two.
+    let o = serve(&[]).output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(
+        err.matches("in use by another loop server").count(),
+        1,
+        "{err}"
+    );
     let _ = Command::new("kill").arg(child.id().to_string()).status();
     let _ = child.wait();
+}
+
+#[test]
+fn admin_verify_fjall() {
+    use std::sync::Arc;
+
+    use loop_core::time::Nanos;
+    use loop_core::{Db, DbConfig, DurabilityMode, Engine, Op, StoreConfig, Value};
+
+    let d = tempfile::tempdir().unwrap();
+    {
+        let cfg = DbConfig {
+            store: StoreConfig {
+                engine: Engine::Fjall,
+                ..StoreConfig::default()
+            },
+            ..DbConfig::default()
+        };
+        let (db, _) = Db::open(d.path(), 2, &cfg).unwrap();
+        let ops: Vec<Op> = (0..50)
+            .map(|i| Op::Set {
+                key: Arc::from(format!("k{i}")),
+                time: Nanos(i),
+                value: Value::Int(i),
+                fire: false,
+                mode: None,
+            })
+            .collect();
+        assert!(
+            db.submit_blocking(ops, DurabilityMode::Group)
+                .iter()
+                .all(Result::is_ok)
+        );
+    }
+    let out = ok(&["admin", "verify", "--data-dir", d.path().to_str().unwrap()]);
+    assert!(
+        out.contains("shard 0: rev") && out.contains("shard 1: rev"),
+        "{out}"
+    );
+    let keys: usize = out
+        .lines()
+        .filter_map(|l| {
+            l.strip_suffix(" keys")?
+                .rsplit(' ')
+                .next()?
+                .parse::<usize>()
+                .ok()
+        })
+        .sum();
+    assert_eq!(keys, 50, "{out}");
+    assert!(out.trim_end().ends_with(": ok"), "{out}");
 }

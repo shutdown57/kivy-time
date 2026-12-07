@@ -785,6 +785,10 @@ pub fn verify_dir(path: &Path) -> Result<Vec<String>, OpenError> {
         .map_err(io_err(format!("{}/MANIFEST", path.display())))?;
     let m: Manifest =
         serde_json::from_str(&text).map_err(|e| OpenError::Manifest(format!("MANIFEST: {e}")))?;
+    if m.engine == Engine::Fjall.name() {
+        let dd = DataDir::open_engine(path, m.shards, Engine::Fjall)?;
+        return crate::engine::fjall::verify(&dd.path, m.shards);
+    }
     verify(&DataDir::open(path, m.shards)?)
 }
 

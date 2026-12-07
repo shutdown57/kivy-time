@@ -70,6 +70,12 @@ pub fn reshard(path: &Path, to: u16, cfg: &StoreConfig) -> Result<ReshardReport,
             "the new shard count must be at least 1".into(),
         ));
     }
+    if !path.join("MANIFEST").exists() {
+        return Err(OpenError::Manifest(format!(
+            "{} is not a loop data directory (no MANIFEST)",
+            path.display()
+        )));
+    }
     let dd = DataDir::open(path, 0)?;
     let from = dd.manifest.shards;
     let mut old = Vec::with_capacity(from.into());

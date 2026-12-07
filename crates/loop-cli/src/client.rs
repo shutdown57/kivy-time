@@ -329,7 +329,7 @@ pub enum DataCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum SubsCmd {
-    /// Create (or update) a subscription.
+    /// Create a subscription (again with the same settings is fine; with other settings: CONFLICT).
     Create {
         name: String,
         /// Only this key.
@@ -864,6 +864,7 @@ async fn exec(cx: &Ctx, c: &Client, cmd: DataCmd) -> anyhow::Result<()> {
                 .map(|f| f.parse::<Cursor>())
                 .transpose()
                 .map_err(usage)?;
+            let resumed = from.is_some();
             let mut cur = from.clone().unwrap_or_default();
             let mut w = c.watch(filter, from, 256)?;
             let mut n = 0;
@@ -882,9 +883,12 @@ async fn exec(cx: &Ctx, c: &Client, cmd: DataCmd) -> anyhow::Result<()> {
                     Some(Response::Lagged(k)) => {
                         eprintln!("warning: {k} events dropped (watcher too slow)");
                     }
-                    Some(Response::Reset { shard }) => eprintln!(
-                        "warning: shard {shard} history was trimmed past the cursor; resuming from now"
+                    // Only a resumed watch can have missed something: a new
+                    // one just starts at the oldest event the server holds.
+                    Some(Response::Reset { shard }) if resumed => eprintln!(
+                        "warning: shard {shard} trimmed events after --from; those were missed, continuing from the oldest it still holds"
                     ),
+                    Some(Response::Reset { .. }) => {}
                     Some(r) => eprintln!("unexpected: {r:?}"),
                     None => break,
                 }
@@ -1255,6 +1259,11 @@ async fn subs(cx: &Ctx, c: &Client, cmd: SubsCmd) -> anyhow::Result<()> {
                     cx.events(&c.dlq(&name).await?);
                     Ok(())
                 };
+            }
+            if ids.is_empty() {
+                return Err(usage(
+                    "--replay / --purge need the event IDs (from `loop subs dlq NAME`)",
+                ));
             }
             let ids = ids
                 .iter()
