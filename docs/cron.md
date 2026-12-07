@@ -10,7 +10,28 @@ A repeating entry has a schedule that decides its next due time.
 | `Cron(expr, tz)` | A cron expression, below. |
 
 Limits: `until` (no occurrence after this time) and `count` (at most this
-many fires).
+many fires). A schedule with no occurrence within its limits, such as
+`0 0 30 2 *` (February 30th), is refused when it is written
+(`INVALID_ARGUMENT`). Cron searches at most 400 years ahead.
+
+The entry's own time is the first due time (the anchor). Each later
+occurrence is the first one strictly after the previous.
+
+## Text form
+
+Clients send a schedule as text, plus an IANA zone: the CLI's `--tz` (default
+the system zone), HTTP's `tz` (default `[time] default_tz`). Both are stored
+with the entry.
+
+| Text | Schedule | Rules |
+|---|---|---|
+| `every D` | `Every` | D is a [duration](formats.md#durations): `every 10s`, `every 1h30m`, `every 1d` (exactly 24 h). More than zero; no months or years |
+| `calendar S` | `Calendar` | S is a jiff span, which may use months and years: `calendar 1 month`, `calendar 1d 6h`, `calendar 1y`. More than zero |
+| `weekdays DAYS TIME` | `Weekdays` | DAYS: `sun`…`sat`, lists and ranges (`mon-fri`, `sat,sun`, `mon-wed,fri`); a range can't wrap (`fri-mon` is an error). TIME: `09:00`, `10:30:15.5` |
+| anything else | `Cron` | A cron expression or macro, below |
+
+The words `every`, `calendar` and `weekdays` are lowercase and followed by a
+space; `Every 1h` is read as a (bad) cron expression.
 
 ## Cron syntax
 
@@ -28,7 +49,7 @@ Occurrences keep the sub-second part of the first due time.
 | hour | 0–23 | |
 | day-of-month | 1–31 | `?`, `L` (last day), `LW` (last weekday), `15W` (weekday nearest the 15th) |
 | month | 1–12, `JAN`–`DEC` | |
-| day-of-week | 0–7 (0 and 7 = Sunday), `SUN`–`SAT` | `?`, `5L` (last Friday), `MON#2` (second Monday) |
+| day-of-week | 0–7 (0 and 7 = Sunday), `SUN`–`SAT` | `?`, `5L` (last Friday), `MON#2` (second Monday; `#1`–`#5`, and `#5` skips months without a fifth) |
 
 Every field accepts `*`, lists `1,15`, ranges `9-17`, and steps `*/15`,
 `10/5` (10, 15, … to the end), `0-30/10`. Names are case-insensitive.
@@ -80,13 +101,27 @@ instant after the jump, a repeated time uses the first occurrence.
 
 ## Catch-up
 
-When the server was down past a due time, `scheduler.catch_up` decides:
+When the server starts, entries whose due time passed while it was down are
+handled once, by policy:
 
-- `one` (default): fire once, then continue from the next occurrence after now
-- `all`: fire every missed occurrence (capped; the oldest are dropped first)
-- `skip`: fire none
+- A repeating key uses its own policy, set when it was written
+  (`loop set --catch-up`, HTTP `catch_up`; default `one`).
+- Any other overdue entry uses `[scheduler] catch_up_default` (default
+  `one`): `one` and `all` fire it, `skip` leaves it unfired (`silent`).
 
-`count` counts fires, not skipped occurrences.
+| Policy | Repeating key |
+|---|---|
+| `one` (default) | Fire once, for the first missed occurrence, then continue from the next occurrence after now |
+| `all` | Fire every missed occurrence, at most 1000 (the oldest are dropped first) |
+| `skip` | Fire none; continue from the next occurrence after now |
+
+The event's `missed` field counts the occurrences not fired. `count` counts
+fires, not skipped occurrences. The server logs a `warn` with the number of
+overdue entries it fired.
+
+While the server runs, a repeating entry that fires late (a stalled machine)
+fires once; occurrences already past are coalesced into it and counted in
+`missed`.
 
 ## `loop cron explain`
 

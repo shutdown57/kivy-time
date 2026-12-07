@@ -4,7 +4,7 @@ Both deliver due events to something outside `loop`. Each webhook endpoint and e
 
 - is at least once;
 - only sends events whose write is durable;
-- survives restarts;
+- survives restarts (but an event in flight is delivered again after a restart, and its attempt count starts over at 1);
 - retries on a schedule, and moves an event to the DLQ after the last attempt.
 
 Inspect and manage these subscriptions like any other: `loop subs info webhook/billing`, `GET /v1/subs/webhook%2Fbilling/dlq`, DLQ replay.
@@ -40,7 +40,8 @@ Headers follow [Standard Webhooks](https://github.com/standard-webhooks/standard
 
 | Header | |
 |---|---|
-| `webhook-id` | The event id. It stays the same on retries, so use it to drop duplicates. |
+| `content-type` | `application/json` |
+| `webhook-id` | The event id (`shard-rev-idx`). It stays the same on retries, so use it to drop duplicates. |
 | `webhook-timestamp` | Unix seconds when this attempt was sent |
 | `webhook-signature` | `v1,<base64 HMAC-SHA256>` of `{id}.{timestamp}.{body}`, one per secret, space-separated |
 | `traceparent` | A new W3C trace context per attempt |
@@ -92,6 +93,8 @@ app.post("/loop", express.raw({ type: "application/json" }), (req, res) => {
 
 Verify the raw body exactly as received, before parsing it.
 
+Runnable receivers: [examples/python/webhook_receiver.py](../examples/python/webhook_receiver.py) and [examples/node/webhook_receiver.mjs](../examples/node/webhook_receiver.mjs) ([examples/README.md](../examples/README.md)).
+
 ### Responses and retries
 
 | Response | Then |
@@ -100,6 +103,9 @@ Verify the raw body exactly as received, before parsing it.
 | `410 Gone` | The endpoint is stopped until restart, with an `error` log. Remove it from the config if it is gone for good, because its subscription keeps holding retained events. |
 | `3xx` | A failure: redirects are not followed |
 | Anything else, a timeout, or a connection error | Retried after the next step of `[webhooks] retry_schedule` (±20% jitter), or after `Retry-After` when the response has one |
+
+- **`Retry-After`** is read in seconds or as an HTTP date, and capped at 1 day. It is ignored on a `3xx`.
+- **Stuck attempts:** an event whose attempt never settles (the process is busy, a request hangs) is delivered again after `2 × timeout_ms + 60 s`.
 
 - **Retry schedule:** by default 8 attempts: immediately, then after 5s, 5m, 30m, 2h, 5h, 10h and 10h.
 - **After the last attempt:** the event goes to the DLQ, and `loop` logs an `error` and counts `loop_deliveries_total{outcome="dead"}`.
@@ -114,8 +120,11 @@ Unless `allow_private = true`, endpoints may not reach these addresses:
 - link-local: `169.254/16`, including cloud metadata, and `fe80::/10`;
 - CGNAT `100.64/10`;
 - `0.0.0.0/8`;
-- multicast, reserved and documentation ranges;
-- IPv4-mapped, IPv4-compatible, NAT64 and 6to4 forms of any of the above.
+- `192.0.0.0/24` (protocol assignments) and `198.18.0.0/15` (benchmarking);
+- multicast, `240.0.0.0/4` and broadcast, and the documentation ranges (`192.0.2/24`, `198.51.100/24`, `203.0.113/24`, `2001:db8::/32`);
+- IPv6: unspecified, loopback, multicast, `fc00::/7`, `fe80::/10` and the old site-local `fec0::/10`;
+- **every** IPv4-mapped (`::ffff:a.b.c.d`), IPv4-compatible (`::a.b.c.d`) and NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`) address, public or not: use the plain IPv4 address instead;
+- 6to4 (`2002::/16`) addresses whose embedded IPv4 address is blocked.
 
 How it is enforced:
 
@@ -153,7 +162,8 @@ Each event runs the command once.
 
 - **stdout** is discarded. The end of **stderr** goes into the warning logged for a failed run.
 - **Success:** exit status 0 acks the event.
-- **Failure:** any other exit, or running past `timeout_secs`, is retried after 1s, 5s, 30s, then every 5m, up to `max_attempts`; after that the event goes to the DLQ.
+- **Failure:** any other exit, or running past `timeout_secs`, is retried after 1s, 5s, 30s, then every 5m (each ±20% jitter), up to `max_attempts`; after that the event goes to the DLQ.
+- **Stuck runs:** an event whose run never settles is delivered again after `timeout_secs + 60 s`.
 - **Timeouts:** the hook runs in its own process group, and a timeout kills the whole group, including anything the command started.
 
 **systemd:** `MemoryDenyWriteExecute=yes` stops JIT runtimes (Node, Java, LuaJIT, PyPy) from running as hooks. Turn it off in a drop-in when a hook needs one:

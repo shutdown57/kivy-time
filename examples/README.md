@@ -11,6 +11,7 @@ non-zero on failure. They need no packages beyond the language runtime.
 | `python/http_sse.py` | HTTP writes with `Idempotency-Key`, reads, the SSE stream |
 | `python/resp_sub.py` | Redis protocol: `LOOP.SUB.CREATE`, `LOOP.SUB.READ`, `LOOP.ACK` |
 | `python/webhook_receiver.py` | A webhook receiver checking Standard Webhooks signatures |
+| `python/loop_http.py` | Not an example: the small HTTP helper (`call`, `headers`, `key_path`) the Python examples import |
 | `node/http_ws.mjs` | `fetch`, then a WebSocket opened with a ticket (the browser pattern) |
 | `node/resp.mjs` | Redis protocol from Node |
 | `node/webhook_receiver.mjs` | A webhook receiver in Node |

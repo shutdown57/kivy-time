@@ -53,8 +53,9 @@ A summary is logged at `warn`.
 
 | Field | |
 |---|---|
-| `id` | `(shard, rev, idx)`: the `Fire` op's rev and the position in it. Unique; receivers deduplicate on it |
+| `id` | `(shard, rev, idx)`: the `Fire` op's rev and the position in it. Unique; receivers deduplicate on it. As text (JSON, HTTP, RESP, CLI): `shard-rev-idx`, e.g. `0-412-3` |
 | `key`, `seq`, `time`, `value` | the entry; `time` is the occurrence's due time |
+| `type` | in JSON only: the value's type (`none`, `string`, `int`, `float`, `bool`, `json`, `bytes`) |
 | `fired_at` | when the scheduler decided to fire (`CLOCK_REALTIME`) |
 | `late_by_ns` | `fired_at - time` |
 | `missed` | occurrences skipped or coalesced into this one |
@@ -79,6 +80,11 @@ in snapshots). An event is trimmed when it is older than
 `[events] replay_window_secs` or beyond `replay_max_events`, **and** every
 durable subscription is past it: a subscription that falls behind keeps events
 (and memory) until it catches up or is deleted. `sub_info` shows its lag.
+
+Trimming runs as the shard writes and fires, and on the periodic retention
+sweep (`[storage] retention_sweep_secs`, default 60 s), so the window also applies to an
+idle shard. `0` turns the sweep off: then events are trimmed only on writes
+and fires.
 
 `Db::watch(filter, queue, overflow, &cursor)` resumes a plain watch. A
 `Cursor` holds the last event seen per shard (text form `rev.idx,rev.idx,...`;
@@ -109,12 +115,20 @@ let stuck = db.claim("billing", "worker-2", min_idle, 100); // take over idle de
 | `max_deliveries` | 5 | then the event goes to the DLQ |
 | `backoff` | 1 s, 5 s, 30 s, 5 min | delay after the n-th nack without a delay (last repeats) |
 | `ordered_per_key` | false | one event in flight per key; later events of the shard wait |
-| `deliver` | `All` | `All` (oldest retained), `New`, `From(time)` |
+| `deliver` | `All` | `All` (oldest retained), `New`, `From(time)`: retained events that **fired** at or after `time` (compared with `fired_at`, not the due time) |
+
+- **Frontend defaults differ:** HTTP (`POST /v1/subs`), RESP (`LOOP.SUB.CREATE`)
+  and `loop subs create` default to `new`; pass `deliver: "all"` / `--all` for
+  the oldest retained event. `All` is the default only for the Rust `SubConfig`.
+- **Rules:** names are 1 to 256 bytes; `ack_wait`, `max_inflight` and
+  `max_deliveries` must be greater than 0 (`INVALID_ARGUMENT`).
 
 - Several consumers can fetch from one subscription (a consumer group); each
   event is in flight with one consumer at a time.
 - **At least once.** Receivers deduplicate on the event id. An ack is durable
   before it returns, and `ack` returns `true` exactly once per event.
+- Acks and subscription changes (create, delete, DLQ replay or purge) are
+  always written with `group` durability, whatever `[durability] default` is.
 - Order: per key only with `ordered_per_key`; otherwise redelivery reorders.
   (With it, one busy key holds back the rest of its shard.)
 - Only events with rev ≤ the shard's `durable_rev` are delivered, so no event

@@ -8,7 +8,7 @@ happens when the disk misbehaves.
 ```text
 <data_dir>/
   LOCK                      flock'd by the running server
-  MANIFEST                  JSON: format version, feature flags, shard count, hash
+  MANIFEST                  JSON: format version, feature flags, shard count, engine, hash
   quarantine/               bytes removed by recovery (never deleted automatically)
   shard-<i>/wal/<seq>.log   write-ahead log segments (64 MiB, zero-filled)
   shard-<i>/snap/<rev>.snap snapshots (2 kept)
@@ -50,6 +50,13 @@ power loss, a torn record can only be in the last segment.
 Under `async`, writers stall while more than `max_unflushed_bytes` (64 MiB) or
 data older than `max_unflushed_age` is unsynced, which bounds the loss window.
 
+The default mode is `[durability] default`; a request can ask for another.
+
+Two `warn` logs show a disk that can't keep up, each at most once every 10 s:
+
+- `writes stalled: ...`: a writer hit the `async` limits above.
+- `slow WAL fdatasync`: one took 500 ms or more.
+
 ## fsync errors
 
 An `fdatasync` error is never retried (after a failed fsync, Linux may have
@@ -62,20 +69,22 @@ won't contain.
 ## Snapshots
 
 Taken every `snapshot_interval_secs` or after `snapshot_wal_bytes` of WAL, on a
-background thread, from an O(1) copy of the state.
+background thread, from an O(1) copy of the state. `loop admin snapshot` takes
+one on every shard now.
 
 Format: file header, CRC32C'd chunks of key records, footer
 `{rev, next_id, count, xxh3}`. A file counts only with a valid footer. Written
 as tmp file → fsync → rename → directory fsync. After a new snapshot is
-durable, older snapshots beyond the newest 2 are deleted, then WAL segments
+durable, older snapshots beyond the newest `snapshots_keep` (2) are deleted, then WAL segments
 that only hold revisions covered by the oldest kept snapshot.
 
 `sync_file_range` is not used; add it if snapshot writeback causes latency spikes.
 
 ## Recovery
 
-1. take `LOCK`; check `MANIFEST` (unknown incompatible features, newer format
-   or a different shard count refuse to start)
+1. take `LOCK`; check `MANIFEST` (see [Format versions](#format-versions);
+   another engine or a different non-zero `storage.shards` also refuse to
+   start)
 2. load the newest snapshot that passes all checks, else the older one
 3. replay WAL frames after the snapshot rev; revisions must be continuous
 4. a bad record:
@@ -89,6 +98,7 @@ that only hold revisions covered by the oldest kept snapshot.
        (revisions may have gaps)
 
      Either mode writes a snapshot right away, so the next start is normal.
+     The default is `--wal-recovery=strict`, which refuses.
 
 Frames carry the segment's random salt in their CRC, so stale bytes from a
 previous use of a file or from another segment never validate.
@@ -106,7 +116,9 @@ set, loop logs a warning and continues.
 ## Checking a data directory
 
 `loop admin verify [--data-dir DIR]` checks every snapshot and WAL checksum
-without changing anything. The server must be stopped (it takes `LOCK`).
+without changing anything. On a fjall directory it opens every shard and
+reads back every key record and index entry (fjall checks block checksums),
+and compares the key count with the shard's own. The server must be stopped (it takes `LOCK`).
 `WARN` lines are things the next start repairs (a torn tail); `ERROR` lines
 make it exit with status 1.
 
@@ -124,12 +136,33 @@ With the memory engine, entry values of at least `storage.vlog_threshold_bytes` 
 
 Moving a value changes no revision and writes no WAL record. Recovery gives the same state: the snapshot's pointers plus the WAL's inline values. `loop admin reshard` inlines values.
 
+## Retention
+
+Entries past a history key's `max_age` or `max_entries`, and retained events
+past `[events]` limits, are removed when the shard writes or fires, and on a
+periodic sweep every `[storage] retention_sweep_secs` (60 s; `0` turns it
+off). The sweep is applied by each shard's writer like a write, so it is in
+the WAL. With the fjall engine a sweep reads every key.
+
 ## Backup and restore
 
 `loop admin backup DIR` (or `POST /v1/admin/backup`) runs while the server is live:
 
 1. **Cut:** every shard writer finishes its current batch, takes an O(1) view of its state and waits at a barrier until all shards have one. Writes pause for about as long as the longest batch. The cut is consistent: if a write was acknowledged before another one began, a backup holding the second also holds the first, on any shard.
-2. **Write:** each shard's view goes into `DIR/shard-<i>/snap/<rev>.snap`, in the snapshot format, with value-log values inlined. Then `DIR/BACKUP.json` is written, last: engine, shard count, the cut's revs, a content checksum and each file's size and xxh3. A backup without `BACKUP.json` is incomplete.
+2. **Write:** each shard's view goes into `DIR/shard-<i>/snap/<rev>.snap`, in the snapshot format, with value-log values inlined. Then `DIR/BACKUP.json` is written, last. A backup without `BACKUP.json` is incomplete.
+
+`BACKUP.json`:
+
+| Field | Meaning |
+|---|---|
+| `format_version` | Data format (now 1) |
+| `version` | The loop version that wrote it |
+| `engine` | `memory` or `fjall`, the server's engine |
+| `shards` | Shard count |
+| `revs` | Each shard's revision at the cut |
+| `keys` | Key count |
+| `checksum` | Content checksum of every key and entry; restore compares it |
+| `files` | `[{path, bytes, xxh3}]` for every snapshot file |
 
 `DIR` must be an absolute path that doesn't exist yet. The server process writes it, with mode 0600 files.
 
@@ -144,7 +177,30 @@ Limits: a fjall shard is read into memory to write its backup, and restore reads
 
 ## Format versions
 
-`MANIFEST` holds `format_version` (now 1) and feature flags. A build refuses a directory or backup with a newer format or an unknown incompatible feature, and names the version that last wrote it. `tests/fixtures/v1/` is a data directory written in format 1 (snapshot, value log, WAL to replay); every build must open it with the same content. When the format changes, the old fixture stays and a new one is added.
+`MANIFEST`:
+
+```json
+{
+  "format_version": 1,
+  "compat": [],
+  "ro_compat": [],
+  "incompat": [],
+  "shards": 4,
+  "engine": "memory",
+  "hash": "xxh3_64/seed0",
+  "last_writer_version": "0.0.0",
+  "created": "2026-12-07T11:57:09.279494026Z"
+}
+```
+
+Feature flags, as in ext4:
+
+- `compat`: an older build may ignore the feature.
+- `ro_compat`: an older build could open the directory read-only. loop has no
+  read-only mode, so an unknown `ro_compat` feature also refuses to start.
+- `incompat`: an older build must refuse.
+
+A build refuses a directory or backup with a newer `format_version` or an unknown incompatible feature, and names the version that last wrote it (`last_writer_version`, updated on each start). No feature flags are defined yet. `tests/fixtures/v1/` is a data directory written in format 1 (snapshot, value log, WAL to replay); every build must open it with the same content. When the format changes, the old fixture stays and a new one is added.
 
 ## The fjall engine
 
@@ -164,7 +220,7 @@ Limits:
 
 - A history key is one record, so each write rewrites all its entries. Prefer `max_entries` or `max_age` for long histories.
 - A retention sweep reads every key.
-- `loop admin reshard` and `loop admin verify` are memory-engine only. `admin snapshot` syncs the journal.
+- `loop admin reshard` is memory-engine only. `admin snapshot` syncs the journal.
 - Read errors on this engine are logged and read as missing. Writes fail instead.
 
 ## Tests

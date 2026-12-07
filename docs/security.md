@@ -22,14 +22,17 @@ How loop defends each surface, mapped to the OWASP API Security Top 10
   - Scopes are `read` / `write` / `admin`, each optionally limited to a key prefix.
   - Per-token rate limits (`rate_per_sec`, `burst`).
   - Browsers get one-time tickets (`POST /v1/tickets`, 30 s) for WebSocket and SSE, so long-lived tokens never go into URLs.
+  - A reload (SIGHUP or `POST /v1/admin/reload`) applies to open connections too: a RESP connection whose token was removed loses access at its next command or pub/sub message, and an anonymous connection must `AUTH` once tokens exist. HTTP checks the token on every request; SSE and WebSocket streams opened before the reload keep running until they close.
+  - `GET /v1/admin/config` (admin) shows the tokens' sha256 hashes, not the tokens; webhook secrets are hidden.
 - **Input limits:** every input has a limit.
-  - `[limits]`: key 1 KiB, value 1 MiB, 1000 ops per txn, 10,000 per batch, list pages of 10,000.
+  - `[limits]`: key 1 KiB, value 1 MiB, 1000 ops per txn, 10,000 per batch, list pages of 10,000. They apply to HTTP, RESP and the socket alike.
   - Socket frames: 16 MiB.
+  - Memory: optional `limits.memory_budget_bytes` refuses writes that add data with `OVERLOADED` while the process is over it.
   - HTTP: body 8 MiB, headers 16 KiB, header read timeout 10 s, request timeout 30 s, connection, request and stream caps, WebSocket messages of 64 KiB.
   - RESP: multibulk items, inline lines (both count and length), and the query buffer.
   - Connection caps per frontend.
 - **SSRF:**
-  - Webhook URLs can't reach loopback, private, link-local (cloud metadata), CGNAT, multicast or other special ranges. That includes IPv4-mapped, 6to4 and NAT64 forms of IPv6 addresses.
+  - Webhook URLs can't reach loopback, private, link-local (cloud metadata), CGNAT, multicast or other special ranges ([webhooks.md](webhooks.md#ssrf-protection) lists them). Every IPv4-mapped, IPv4-compatible and NAT64 address is refused, and 6to4 when its IPv4 address is.
   - Names are checked as they resolve, and the client connects only to the checked addresses, so DNS rebinding can't swap one in later. Redirects are not followed.
   - Exceptions are explicit: `allow_hosts`, or `allow_private`.
   - Response bodies are capped at 64 KiB, and connect and request timeouts apply.
@@ -54,10 +57,10 @@ How loop defends each surface, mapped to the OWASP API Security Top 10
 | API2 Broken authentication | Hashed tokens with constant-time comparison; tickets instead of tokens in URLs; tokens are required to listen beyond loopback; `WRONG_CREDENTIALS` doesn't say which part was wrong. |
 | API3 Broken object property level authorization | Responses carry only the key's own data; there are no hidden or internal fields to over-post. |
 | API4 Unrestricted resource consumption | The limits above, per-token rate limits, connection, stream and concurrency caps, bounded subscriber queues (slow consumers are disconnected rather than buffered), and `events.replay_max_events`. |
-| API5 Broken function level authorization | Admin routes and commands (backup, export, import, tokens, stats, metrics) need the `admin` scope; `/metrics` is public only with `metrics_public = true`. |
+| API5 Broken function level authorization | Every `/v1/admin/*` route (reload, flush, snapshot, compact, backup, stats, info, config, metrics) needs the `admin` scope. `/metrics` is public while `[http] metrics_public = true`, the default; set it to `false` to serve metrics only at `/v1/admin/metrics`. Export, import, verify, restore, reshard and token creation are local CLI commands on the data directory, not API calls. |
 | API6 Unrestricted access to sensitive business flows | Not applicable: there are no purchase or sign-up style flows. Rate limits cover bulk misuse. |
 | API7 Server-side request forgery | The webhook SSRF guard above. Hooks run only commands from the config file, never from requests. |
-| API8 Security misconfiguration | Defaults are safe: loopback listeners, no CORS, metrics behind admin, a startup refusal for non-loopback without tokens, and `deny_unknown_fields` on the config. |
+| API8 Security misconfiguration | Defaults are safe: loopback listeners, no CORS, a startup refusal for non-loopback without tokens, and `deny_unknown_fields` on the config. `/metrics` is public by default (counts and revisions, never key names); turn `metrics_public` off when the listener is reachable by untrusted clients. |
 | API9 Improper inventory management | One versioned API (`/v1/`, [versioning.md](versioning.md)), `docs/openapi.json` checked against the code by a test. |
 | API10 Unsafe consumption of APIs | Webhook responses are only read for their status, with a capped size and no redirects; nothing from a receiver is trusted or stored. |
 
@@ -65,4 +68,4 @@ How loop defends each surface, mapped to the OWASP API Security Top 10
 
 - **TLS client certificates:** use a reverse proxy if you need mTLS.
 - **Encryption at rest:** use filesystem or disk encryption.
-- **Audit log:** the request log (`debug`) records the token name, not the token. There is no separate tamper-evident audit trail.
+- **Audit log:** with `[log] access_log = true`, each HTTP request (RESP `LOOP.*` commands included) is logged at `info` with target `loop::access`: method, path (never the query, which may hold a ticket), status, duration, token name (never the token), request id and trace id. Socket requests are logged with the op name and the peer's uid. There is no separate tamper-evident audit trail.

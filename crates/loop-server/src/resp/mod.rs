@@ -1,6 +1,9 @@
 //! The Redis protocol (RESP2 / RESP3) frontend (docs/resp.md).
 
 pub(crate) mod cmds;
+
+/// Every command name the RESP frontend knows (`COMMAND LIST`).
+pub use cmds::NAMES as COMMANDS;
 pub mod parser;
 mod pubsub;
 

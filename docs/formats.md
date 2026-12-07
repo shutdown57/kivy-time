@@ -11,11 +11,11 @@ Formats are tried in this order. The first match wins.
 | 1 | `--input-format` strptime pattern (nothing else is tried) | `%d/%m/%Y %H:%M` | ns |
 | 2 | scale prefix | `tai:1483228837`, `gps:1388000000`, `gps:2048,0`, `jd:2461016.5`, `mjd:61015`, `jd:tt:2451545`, `mjd:tt:51544.5` | ns |
 | 3 | `@seconds[.fraction]` | `@1796540400.25` | from the fraction digits |
-| 4 | unix integer `-?DIGITS[s\|ms\|us\|ns]` | `1796540400`, `1796540400123ms`, `-10s` | the unit |
-| 5 | keyword | `now`, `today`, `tomorrow`, `yesterday` | ns / day |
+| 4 | unix integer `-?DIGITS[s\|ms\|us\|µs\|ns]` | `1796540400`, `1796540400123ms`, `-10s` | the unit |
+| 5 | keyword (any case) | `now`, `today`, `tomorrow`, `yesterday` | ns / day |
 | 6 | RFC 9557 / RFC 3339 / ISO 8601 | `2026-12-06T10:30:00+03:30[Asia/Tehran]`, `2026-12-06T07:00Z`, `20261206T070000Z` | from the text |
 | 7 | ISO week date, ordinal date, year-month | `2026-W49-7`, `2026-340T07:00`, `2026-12` | day / month / from the time |
-| 8 | civil date-time, date, time (in `--tz`) | `2026-12-06T07:00`, `2026-12-06`, `07:00` | from the text |
+| 8 | civil date-time, date, time (in `--tz`; a time alone is today) | `2026-12-06T07:00`, `2026-12-06`, `07:00` | from the text |
 | 9 | RFC 5322 | `Sun, 06 Dec 2026 07:00:00 +0000` | s |
 | 10 | relative | `+10m`, `-2h`, `in 2h 30m`, `3d ago`, `1 week` | ns |
 
@@ -32,7 +32,7 @@ Rules:
 | Name | Example (2026-12-06T07:00:00Z) |
 |---|---|
 | `ns` `us` `ms` `s` | `1796540400000000000` (rounded toward −∞) |
-| `rfc3339`, `rfc3339:N` | `2026-12-06T07:00:00Z`, `2026-12-06T07:00:00.000Z` (`Z` when the offset is zero) |
+| `rfc3339`, `rfc3339:N` | `2026-12-06T07:00:00Z`, `2026-12-06T07:00:00.000Z`. Plain `rfc3339` prints as many fraction digits as needed; `:N` (0–9) always N. `Z` when the offset is zero |
 | `rfc9557` | `2026-12-06T07:00:00+00:00[UTC]` |
 | `rfc5322` | `Sun, 6 Dec 2026 07:00:00 +0000` (whole seconds) |
 | `iso-week` | `2026-W49-7T07:00:00+00:00` |
@@ -44,6 +44,26 @@ Rules:
 | `jd`, `mjd`, `jd:tt`, `mjd:tt` | days, up to 15 fraction digits (86.4 ps), from integer nanoseconds and never through `f64` |
 | `relative` | `in 1h 2m 3s`, `72h ago`, `now` |
 | `all` | every format above |
+
+## Durations
+
+Flags and settings that take a length of time (`--every`, `--max-age`,
+`--ack-wait`, `--timeout`, `nack --delay`, `webhooks.retry_schedule`, the
+`every` schedule) read it with jiff's span syntax:
+
+| Form | Examples |
+|---|---|
+| friendly | `10s`, `1h 30m`, `1h30m`, `1.5h`, `2 days`, `250ms`, `1w 1d` |
+| ISO 8601 | `PT90M`, `P1D` |
+
+- `d` is exactly 24 h and `w` exactly 7 × 24 h, whatever the zone.
+- Months and years are refused (`every 1mo`: "months and years have no fixed
+  length"). For wall-clock steps use a `calendar` schedule
+  ([cron.md](cron.md)).
+- Negative durations are refused, and an `every` interval must be more than zero (`--schedule 'every -1s'` and `every 0s` are refused).
+
+These are lengths, not times: `+1d` as a time is a calendar day in `--tz`
+(see Relative units above), `--every 1d` is 24 h.
 
 ## Generated keys
 

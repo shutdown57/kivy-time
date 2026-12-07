@@ -56,6 +56,14 @@ every shard's current snapshot and merge the results:
 loop admin reshard --shards 16      # the server must be stopped
 ```
 
+- `--data-dir` defaults to `server.data_dir` from the config.
+- `--shards` must be at least 1 (`0` is refused).
+- The memory engine only; a fjall directory is refused. To reshard fjall
+  data: `admin backup`, `admin restore --engine memory`, reshard, start a
+  server on it, `admin backup` again, then `admin restore --engine fjall`.
+- Afterwards, set `storage.shards` to the new count or to `0`; another count
+  refuses to start.
+
 1. recovers every shard and splits the keys by the new routing
 2. writes the new shards' snapshots into `reshard.tmp/` and reads them back
 3. compares a checksum of every key and entry with the old data; on a

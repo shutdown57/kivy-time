@@ -2,7 +2,13 @@
 
 ## Metrics
 
-Prometheus metrics, served at `/metrics` once the HTTP API exists (P9). Names use the `loop_` prefix and base units (seconds, bytes); counters end in `_total`. Labels never contain key names.
+Prometheus metrics, in the text format:
+
+- **`/metrics`.** No token needed while `[http] metrics_public = true` (the default). With `false`, the route is gone (404).
+- **`/v1/admin/metrics`.** The same metrics, behind the `admin` scope.
+- **When off.** With `[metrics] enabled = false`, both answer 404.
+- **Sampling.** Shard gauges are read at each scrape, so they are as fresh as the scrape.
+- **Naming.** Names use the `loop_` prefix and base units (seconds, bytes); counters end in `_total`. Labels never contain key names.
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
@@ -15,6 +21,42 @@ Prometheus metrics, served at `/metrics` once the HTTP API exists (P9). Names us
 | `loop_entries` | gauge | `shard` | Entries in the shard. |
 | `loop_pending_entries` | gauge | `shard` | Pending (not yet fired) entries in the shard. |
 | `loop_events_retained` | gauge | `shard` | Events retained in the shard's log (for replay and subscriptions). |
+
+### Alerts
+
+Prometheus rules for the conditions that need a person. Tune the thresholds
+to your load.
+
+```yaml
+groups:
+  - name: loop
+    rules:
+      - alert: LoopDown
+        expr: up{job="loop"} == 0
+        for: 1m
+      # A shard writes but never syncs: its fsync failed and it stopped.
+      - alert: LoopShardNotSyncing
+        expr: rate(loop_shard_rev[5m]) > 0 and rate(loop_shard_durable_rev[5m]) == 0
+        for: 2m
+      # The disk is behind; `async` writes are near the stall limits.
+      - alert: LoopFlushLag
+        expr: max by (shard) (loop_shard_rev - loop_shard_durable_rev) > 100000
+        for: 5m
+      # Pending entries keep growing: fires don't keep up, or keys are never cleaned up.
+      - alert: LoopPendingGrowing
+        expr: delta(sum(loop_pending_entries)[1h:5m]) > 1e6
+      # Retained events pile up: usually a durable subscription nobody acks.
+      - alert: LoopEventsRetained
+        expr: sum(loop_events_retained) > 5e6
+        for: 15m
+      - alert: LoopDeadDeliveries
+        expr: increase(loop_deliveries_total{outcome="dead"}[15m]) > 0
+```
+
+The process itself: watch RSS against `limits.memory_budget_bytes`
+(`process_resident_memory_bytes` from node or cAdvisor metrics) and disk
+space under the data directory. Fire lateness and slow requests are logged,
+not exported as metrics (see below).
 
 ## Logging
 
@@ -31,6 +73,38 @@ Configured in `[log]` (see [config.md](config.md)). `RUST_LOG` overrides `log.le
 - **`text` format** is colored only on a terminal, and never when `NO_COLOR` is set.
 - **`json` format** writes one object per line: `timestamp` (RFC 3339, nanoseconds), `level`, `target`, `message`, the event's fields, and the current `span`.
 - **Panics** are logged at `error` with target `panic` before the default panic message.
+- **Access log:** off unless `log.access_log = true`. Target `loop::access`, at `info`: one line per HTTP request (method, path, status, µs, token name, request id) and per Unix-socket request (op, peer uid, µs).
+- **Slow requests:** target `loop::slow`, at `warn`, for requests that take at least `log.slow_op_ms` (100 ms; `0` = off). Watch streams are not counted.
+- **WAL warnings,** each at most once every 10 s per shard:
+  - `writes stalled: durability.max_unflushed_bytes / max_unflushed_age_ms reached (the disk is behind)`
+  - `slow WAL fdatasync (the disk is slow or busy)`: one fsync took 500 ms or more.
+- **Late fires:** `late fire` with `late_max_us`, when a fire pass is later than `scheduler.late_warn_threshold_us`.
+
+## Backups
+
+`loop admin backup DIR` writes a consistent cut of every shard while the server runs. The directory must be new, and the server writes it, so its user needs write access to the parent. A daily routine:
+
+```sh
+d=/var/lib/loop/backup-$(date +%F)          # the system unit can write under its state directory
+loop admin backup "$d" && mv "$d" /srv/backups/loop/
+find /srv/backups/loop -maxdepth 1 -name 'backup-*' -mtime +14 -exec rm -r {} +
+```
+
+- **Check backups** by restoring them: `loop admin restore DIR --data-dir /tmp/check` verifies every file and the content checksum, then `loop admin verify --data-dir /tmp/check`.
+- **Restore** and engine or shard-count changes are in [upgrade.md](upgrade.md).
+- **Filesystem snapshots** of a running server are not consistent across shards. Use `admin backup`, or stop the server first.
+
+## Capacity planning
+
+| Resource | What drives it | Numbers ([benchmarks.md](benchmarks.md)) |
+|---|---|---|
+| RAM (memory engine) | Entries, values, retained events | About 450 B per entry (10M single `int` entries: 4.2 GiB RSS), plus value bytes below `storage.vlog_threshold_bytes`. About 330 B per retained event. |
+| RAM (fjall) | Cache, in-memory overlay | Data larger than RAM; 0.26M vs 0.42M ops/s for memory in the same test |
+| Disk | WAL, 2 snapshots, value log | WAL segments are 64 MiB each and zero-filled ahead, so each shard holds at least two. Snapshot size follows the data. A backup needs space for one more snapshot set. |
+| CPU | Shard writers, frontends | One writer thread per shard. On the benchmark machine, `async` writes scale to about 4 shards on tmpfs (1.96M ops/s), then flatten. |
+| Disk speed | `group` / `sync` writes, `async` stalls | Each shard's flusher fsyncs its own WAL. `async` throughput on a SATA SSD was capped at 0.44M ops/s by the 100 ms unflushed-age limit ([tuning.md](tuning.md)). |
+
+Set `limits.memory_budget_bytes` below the memory you can give loop, so it refuses new data before the OOM killer acts.
 
 ## systemd
 

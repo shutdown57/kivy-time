@@ -10,10 +10,10 @@ Status: pre-release. See [plan.md](plan.md) for the roadmap.
 cargo install --locked --path crates/loop-cli    # or a release binary, package or image
 loop serve &                                      # data in ~/.local/share/loop, socket in $XDG_RUNTIME_DIR/loop
 
-loop set invoices/42 +10s --value '{"amount": 120}'
+loop set invoices/42 +10s --value-json '{"amount": 120}'
 loop get invoices/42
 loop watch 'invoices/*'          # prints the event when it fires
-loop set backup/nightly +1m --schedule '0 3 * * *'   # repeats
+loop set backup/nightly +1m --schedule '0 3 * * *'   # 03:00 every day
 loop next -n 5
 ```
 
@@ -24,7 +24,20 @@ curl -X PUT localhost:7170/v1/keys/invoices%2F43 -H 'content-type: application/j
 curl -N 'localhost:7170/v1/watch?filter=invoices/*'
 ```
 
-More: [examples/](examples/) (Rust, Python, Node, shell), [docs/](docs/): [config](docs/config.md), [CLI](docs/cli.md), [HTTP](docs/http.md), [RESP](docs/resp.md), [webhooks](docs/webhooks.md), [durability](docs/durability.md), [operations](docs/operations.md) (systemd, Docker, metrics), [tuning](docs/tuning.md), [versioning](docs/versioning.md).
+More: [the documentation](docs/README.md) (start with [getting started](docs/getting-started.md)), [examples/](examples/) (Rust, Python, Node, shell). Reference: [CLI](docs/cli.md), [config](docs/config.md), [HTTP](docs/http.md), [RESP](docs/resp.md), [socket protocol](docs/protocol.md), [time formats](docs/formats.md), [schedules](docs/cron.md), [events](docs/events.md), [webhooks](docs/webhooks.md), [durability](docs/durability.md), [operations](docs/operations.md) (systemd, Docker, metrics), [security](docs/security.md).
+
+## Known limits
+
+- One process on one Linux machine: no replication or clustering. Copy data with `loop admin backup` / `restore`.
+- Times are POSIX nanoseconds, 1677-09-21 to 2262-04-11; leap seconds are not counted ([formats](docs/formats.md)).
+- A transaction, and so a compare-and-set, must keep all its keys in one shard; use hash tags ([sharding](docs/sharding.md)).
+- Keys up to 1 KiB and values up to 1 MiB by default (`[limits]`).
+- Plain watch is best effort; durable subscriptions, webhooks and hooks are at least once ([events](docs/events.md)).
+- `durability = "sync"` is the same as `group` for now. Power-loss tests are not done yet; crash tests are ([durability](docs/durability.md#tests)).
+- `memory_budget_bytes` measures the whole process's resident memory, allocator caches included.
+- `scheduler.realtime_priority` is not applied yet.
+- `loop admin reshard` works on the memory engine only.
+- Durations have no months or years (use a `calendar` schedule); CSV import has no quoting.
 
 ## Install
 

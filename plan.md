@@ -1358,6 +1358,9 @@ loop set|append|get|history|del|cas|exists|at|range|next|keys|defer|watch|ack|na
 - Precise scheduling needs Linux; io_uring may be disabled by the kernel, a container or systemd (falls back automatically).
 - History keys without retention grow without bound (warned in docs; the memory budget enforces a cap).
 
+## Documentation pass (2026-12-07)
+Diátaxis docs under `docs/` with an index (`docs/README.md`); new getting-started, install, concepts, architecture, sdk, errors, troubleshooting, upgrade, glossary and testing pages; the reference pages filled in. Where a page promised behaviour the code lacked, the code was changed (serve `--wal-recovery`, day units, `watch prefix*`, flag > env > profile, memory budget, slow-op and access logs, WAL warnings, periodic retention sweep, socket limits, idempotency slot release, SSE end on a deleted sub, RESP token reload and scoped counts, OpenAPI gaps, fjall `admin verify`), except `durability.flush_interval_ms`, which was removed (a flush delay benchmarked slower). `loop-client` and `loop-proto` are fully documented (`missing_docs`, rustdoc `-D warnings` in CI). `crates/loop-cli/tests/docs.rs` keeps cli.md, resp.md, http.md, errors.md, the index and relative links in step with the code. Still open: `scheduler.realtime_priority` (needs `sched_setscheduler`, which means `unsafe` or a new dependency); no metric for fire lateness, request rates or RSS.
+
 ## Milestones
 | Milestone | Phases | Result |
 |---|---|---|

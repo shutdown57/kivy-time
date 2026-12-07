@@ -11,12 +11,43 @@ Priority, highest first:
 5. `/etc/loop/loop.toml`
 6. built-in defaults
 
-Values from `--set` and the environment are read as TOML values (`5`, `true`, `"text"`, `[1, 2]`). Anything that isn't valid TOML is taken as a plain string, so `LOOP_TIME_DEFAULT_TZ=Asia/Tehran` works without quotes. Environment variables whose second word isn't a section name (such as `LOOP_TOKEN`) are not config and are ignored here.
+Files merge table by table: a file sets only the keys it names. Arrays
+(`allow_hosts`, `[[auth.tokens]]`, ...) are replaced whole, not appended to.
 
-Commands:
+## Overrides
+
+`--set` and `LOOP_<SECTION>_<KEY>` set one key of one section:
+
+- The value is read as a TOML value (`5`, `true`, `"text"`, `[1, 2]`).
+  Anything that isn't valid TOML is taken as a plain string, so
+  `LOOP_TIME_DEFAULT_TZ=Asia/Tehran` works without quotes.
+- The section is the first word after `LOOP_`, matched without case; the rest,
+  lowercased, is the key: `LOOP_LOG_FILE_DIR` is `[log] file_dir`.
+- An unknown key is fatal, from the environment too:
+  `LOOP_HTTP_FOO=1 loop serve` refuses to start. Variables whose second word
+  isn't a section (`LOOP_TOKEN`, `LOOP_SOCKET`, `LOOP_PROFILE`) are not config
+  and are ignored here.
+- Only one level: `--set webhooks.endpoints.x=1` is an unknown key. Tables
+  inside a section (`[[auth.tokens]]`, `[[webhooks.endpoints]]`) and
+  `[[hooks]]` can only be set as a whole array (`--set 'auth.tokens=[...]'`)
+  or in a file. `[[hooks]]` has no section, so it can only come from a file.
+
+```sh
+loop serve --set 'http.listen="127.0.0.1:8080"' --set log.level=debug
+LOOP_DURABILITY_DEFAULT=group loop serve
+```
+
+## Commands
+
 - `loop config print-default` prints the defaults below.
-- `loop config check [file]` checks a file on its own. Without a file, it checks the full effective config.
-- `loop config show [-c file] [--set …]` prints the effective config.
+- `loop config check` checks the full effective config (files, environment),
+  as `loop serve` would. `loop config check FILE` checks FILE on its own: no
+  `/etc` or XDG file, and no `LOOP_*` variables.
+- `loop config show [-c FILE] [--set …]` prints the effective config, webhook
+  secrets hidden.
+
+An invalid config stops `loop serve` before it opens anything, and the CLI
+exits with status 2. The message names the setting.
 
 Durations and sizes are plain integers, with the unit in the key name (`_ms`, `_us`, `_secs`, `_bytes`).
 
@@ -32,7 +63,7 @@ Durations and sizes are plain integers, with the unit in the key name (`_ms`, `_
 | Key | Default | Meaning |
 |---|---|---|
 | `engine` | `"memory"` | `memory` (RAM index + WAL + snapshots) or `fjall` (LSM, for data larger than RAM; docs/durability.md). Fixed when the data directory is created. With `fjall`, the WAL and snapshot keys do nothing. |
-| `shards` | `0` | Shard count, fixed when the data directory is created. `0` = number of CPUs. |
+| `shards` | `0` | Shard count, fixed when the data directory is created. `0` = number of CPUs for a new directory, and the saved count for an existing one. Another count on an existing directory is refused; see [sharding.md](sharding.md). |
 | `wal_segment_bytes` | `67108864` | WAL segment size (64 MiB). At least 1 MiB. |
 | `snapshot_interval_secs` | `300` | Snapshot every this many seconds… |
 | `snapshot_wal_bytes` | `268435456` | …or after this much WAL (256 MiB), whichever comes first. |
@@ -53,12 +84,12 @@ Durations and sizes are plain integers, with the unit in the key name (`_ms`, `_
 
 | Key | Default | Meaning |
 |---|---|---|
-| `key_max_bytes` | `1024` | Maximum key length (UTF-8 bytes). |
-| `value_max_bytes` | `1048576` | Maximum value size (1 MiB). |
-| `txn_max_ops` | `1000` | Maximum operations in one transaction. |
-| `batch_max_ops` | `10000` | Maximum operations in one batch. |
-| `list_max` | `10000` | Maximum `limit` for list and range queries. |
-| `memory_budget_bytes` | `0` | Writes get `OVERLOADED` above this. `0` = unlimited. |
+| `key_max_bytes` | `1024` | Maximum key length (UTF-8 bytes). Every frontend. |
+| `value_max_bytes` | `1048576` | Maximum value size (1 MiB). Every frontend. |
+| `txn_max_ops` | `1000` | Maximum operations and conditions in one transaction. Every frontend. |
+| `batch_max_ops` | `10000` | Maximum operations in one write call: a socket `Write`, `POST /v1/batch`. |
+| `list_max` | `10000` | Largest page for list and range queries (socket, HTTP, RESP). A larger `limit` is lowered to it. |
+| `memory_budget_bytes` | `0` | `0` = unlimited. Otherwise the server reads its resident memory (`VmRSS` in `/proc/self/status`) every 100 ms. While it is above the budget, writes that add data (set, append, repeat, import, and transactions holding one) get `OVERLOADED`; deletes, acks and reads still work. Crossing the line logs a `warn` (over) or `info` (back under). Allocator caches count, so leave headroom. |
 
 ## [time]
 
@@ -204,8 +235,8 @@ Commands run for matching events (docs/webhooks.md). Each `[[hooks]]` table is o
 | `output` | `"stderr"` | `stderr`, `stdout`, `file`, or `journald`. |
 | `file_dir` | unset | Directory for `output = "file"`. Unset: `<data_dir>/log`. |
 | `file_rotation` | `"daily"` | `hourly`, `daily`, or `never`. |
-| `access_log` | `false` | Log every request (target `access`). |
-| `slow_op_ms` | `100` | Log operations slower than this at `warn`. `0` = off. |
+| `access_log` | `false` | Log every Unix-socket and HTTP request at `info`, target `loop::access`: operation or method and path, status, duration, uid or token name. |
+| `slow_op_ms` | `100` | Log Unix-socket and HTTP requests that take at least this long at `warn`, target `loop::slow`. Watch streams are not counted. `0` = off. |
 
 ## [metrics]
 
@@ -213,4 +244,23 @@ Commands run for matching events (docs/webhooks.md). Each `[[hooks]]` table is o
 |---|---|---|
 | `enabled` | `true` | Export Prometheus metrics. The list is in [operations.md](operations.md). |
 
-Sections for the network frontends, auth, webhooks, hooks and events (`[unix]`, `[http]`, `[resp]`, `[auth]`, `[webhooks]`, `[hooks]`, `[events]`, `[otel]`) are added in the phases that build them.
+## Validation
+
+Besides types and unknown keys, loading checks:
+
+| Setting | Rule |
+|---|---|
+| `time.default_tz`, `time.key_tz` | A known IANA zone |
+| `time.key_format` | An output format other than `relative` that makes a non-empty key without control characters |
+| `scheduler.spin_window_us` | At most 50 |
+| `scheduler.realtime_priority` | 1–99 |
+| `log.level` | Valid `EnvFilter` directives |
+| `storage.snapshots_keep` | At least 1 |
+| `storage.wal_segment_bytes` | At least 1 MiB |
+| `http.listen`, `resp.listen` | `host:port` (an IP address, not a name). Non-loopback needs at least one `[[auth.tokens]]` |
+| `http.tls_cert` / `tls_key`, `resp.tls_cert` / `tls_key` | Both or neither |
+| `auth.tokens` | `sha256` is 64 lowercase hex digits; every scope is valid |
+| `webhooks.retry_schedule` | Not empty, starts with `"0s"`, every item a duration |
+| `webhooks.timeout_ms`, `per_host_concurrency`, `max_inflight` | At least 1 |
+| `webhooks.endpoints` | Unique valid names, a valid URL (`https://` with `https_only`), at least one valid secret |
+| `hooks` | Unique valid names, a non-empty program, `timeout_secs`, `max_concurrency`, `max_attempts` at least 1 |
