@@ -285,7 +285,7 @@ fn precondition(e: ApiError, cond: bool) -> ApiError {
     }
 }
 
-pub(crate) fn result_json(r: &OpResult) -> J {
+pub fn result_json(r: &OpResult) -> J {
     match r {
         OpResult::Put { rev, time, seq } => {
             json!({"rev": rev, "seq": seq, "entry_id": format!("{}:{}", time.0, seq)})

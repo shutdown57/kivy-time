@@ -1310,7 +1310,8 @@ loop set|append|get|history|del|cas|exists|at|range|next|keys|defer|watch|ack|na
   2. **RESP `-P 16` ≥ 1M ops/s (P11).** Still not met. Profiled (samply):
      - On btrfs the cap is async backpressure (fsyncs slower than `max_unflushed_age_ms`): 0.44M/s, or 0.70M with the limit raised.
      - On tmpfs it reaches 0.80M/s after a time-parse fast path (+5–13%).
-     - What's left is the RESP→JSON detour (about 25%), malloc contention (about 10%), syscalls and the shard fan-out.
+     - What's left is malloc contention (about 10%), syscalls and the shard fan-out. The JSON part is small for small writes: about 0.4 µs of 10.5 µs of server CPU per `LOOP.SET`.
+     - JSON pass (P16c): each JSON value is parsed once (`to_raw_value`), RESP write replies are written directly, and `hex` uses a lookup table. A 1 KB `TYPE json` write uses 11% less CPU. SIMD JSON (simd-json, sonic-rs) and simdutf8 were measured and not adopted; docs/benchmarks.md "JSON" has the numbers.
   3. ~~Redis client matrix (P11)~~ **done in P16c:** `tests/clients/run.sh` (CI job `clients`). All five pass.
   4. **One op per request ≥ 1M ops/s on one connection (P8).** 0.27M/s; the target holds only with batching (2.2M/s at 64 ops/request).
   5. **Clean-chroot PKGBUILD build (P15).** Needs devtools and root.

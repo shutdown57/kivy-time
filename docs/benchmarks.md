@@ -229,10 +229,10 @@ Where the CPU time goes on the RESP path:
 - **Time parsing, 10%:** `+1h` used to fail six jiff parses, each allocating
   an error, before reaching the relative-time parser. `+…` and `in …` are now
   tried as relative times first, worth 5–13% on tmpfs.
-- **The JSON detour, about 25%:** RESP commands become the HTTP JSON body and
-  go through the same `write_op`, and replies are built as JSON and then
-  converted. This keeps the two frontends identical; removing it is a larger
-  refactor.
+- **The JSON detour:** RESP commands become the HTTP JSON body and go through
+  the same `write_op`. For small writes, it costs much less than the earlier
+  estimate of 25%: building the body is 0.18 µs and the reply 0.29 µs of the
+  10.5 µs of server CPU per `LOOP.SET` (see "JSON" below).
 - **glibc malloc lock contention, about 10%:** the mimalloc build is 4–10%
   faster.
 - The rest is socket syscalls, tokio, and the fan-out of each pipeline to up
@@ -243,6 +243,67 @@ letting the flusher batch `async`-only fsyncs (`flush_interval_ms` 1 vs 10)
 made no difference.
 
 `examples/shell/redis-cli.sh` passes with `valkey-cli` standing in for `redis-cli`.
+
+## JSON (P16c)
+
+`taskset -c 2-11 cargo bench -p loop-server --bench json` (micro) and
+`valkey-benchmark` (valkey/valkey:8, 128 conns × `-P 16`, 4 client threads on
+CPUs 10–15) against `loop serve` (CPUs 0–9, data dir on tmpfs). The server's CPU
+per op comes from `/proc/PID/stat` (utime + stime) across each run.
+
+| Workload | ops/s before → after | server CPU per op before → after |
+|---|---|---|
+| `LOOP.SET k +1h VALUE x` | 726k → 726k | 10.5 → 10.5 µs |
+| `LOOP.SET k +1h TYPE json VALUE <1 KB object>` | 181k → 200k | 50 → 44.5 µs |
+
+| Micro bench | Before | After |
+|---|---|---|
+| `parse_value`, 4 KB JSON (HTTP body and RESP `TYPE json`) | 20.4 µs | 5.1 µs |
+| `parse_value`, 1 KB | 5.6 µs | 1.5 µs |
+| RESP write reply (`Put`, RESP3) | 289 ns | 185 ns |
+| `hex`, 1 KB (bytes values in JSON and RESP) | 24 µs | 0.95 µs |
+
+The changes:
+- **A JSON value is parsed once.** It used to be parsed, re-serialized, then
+  checked again by `Value::json`. `serde_json::value::to_raw_value` keeps the
+  same canonical bytes (sorted keys, compact) without the second parse.
+- **RESP write replies are written directly** (`W::result`) instead of
+  through a `serde_json::Value`. The bytes are identical, numbers past
+  `i64::MAX` included.
+- **`hex`** uses a lookup table instead of a `format!` per byte.
+
+**SIMD JSON was measured and not adopted.** simd-json 0.19 (AVX2, picked at
+runtime) against serde_json, building `serde_json::Value` (what canonical
+storage and output need):
+
+| Input | 100 B | 1 KB | 4 KB | 64 KB |
+|---|---|---|---|---|
+| value (RESP `TYPE json`, stored JSON read back) | +37% slower | +11% | +8% | +6% |
+| HTTP write body (`WriteBody`) | +25% slower | +2% | −2% | −2% |
+
+- The time goes into allocating the tree's nodes, not into scanning bytes,
+  which is the only part SIMD speeds up. simd-json's own tape types would be
+  faster, but they don't give serde_json's sorted, last-wins objects, so stored
+  bytes would change.
+- sonic-rs needs `-C target-cpu=native` (no runtime detection), which the
+  portable release binaries can't use.
+- simdutf8 is 8× faster than `std` at 1 KB and equal at ≤ 64 B. RESP
+  arguments are mostly small, and at 1 KB it would save about 0.4 µs of a
+  44 µs op, so it isn't used either.
+
+**Tried and dropped:** building the RESP write's `WriteBody` without the
+intermediate `serde_json::Map`. No measurable change (176 vs 184 ns, within
+run-to-run noise).
+
+**Not done:**
+- **Serializing each fired event once for all subscribers.** Each subscriber
+  pays about 1.2 µs per event, or 79 µs for a 4 KB JSON value, because the
+  stored value is parsed and re-serialized. Sharing one serialization across
+  connections needs a cross-thread cache; no end-to-end fan-out benchmark has
+  been run to justify it.
+- **Copying the stored JSON text straight into responses.** Values written
+  over the Unix socket are stored as the client sent them, not in canonical
+  form, so the output bytes would change.
 
 ## Round-trip latency (P16)
 

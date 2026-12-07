@@ -13,3 +13,12 @@ pub mod serve;
 pub mod tokens;
 pub mod unix;
 pub mod webhooks;
+
+/// Internals re-exported for `benches/json.rs` only; not an API.
+#[doc(hidden)]
+pub mod bench_api {
+    pub use crate::http::routes::{WriteBody, parse, result_json};
+    pub use crate::json::{Out, hex, parse_value, value};
+    pub use crate::resp::cmds::resp_write;
+    pub use crate::resp::parser::W;
+}

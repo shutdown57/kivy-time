@@ -1,6 +1,7 @@
 //! RESP request parsing (multibulk and inline) with limits checked before
 //! allocating, and the RESP2 / RESP3 reply encoder.
 
+use loop_core::OpResult;
 use serde_json::Value as J;
 
 #[derive(Clone, Copy, Debug)]
@@ -173,6 +174,58 @@ impl W {
             self.bulk(f.to_string().as_bytes());
         }
     }
+    /// `routes::result_json(r)` as RESP without building the JSON: the same
+    /// keys in the same (sorted) order, numbers as `json` writes them.
+    pub fn result(&mut self, r: &OpResult) {
+        let (k, v) = match r {
+            OpResult::Put { rev, time, seq } => {
+                self.map(3);
+                self.bulk(b"entry_id");
+                self.bulk(format!("{}:{}", time.0, seq).as_bytes());
+                self.bulk(b"rev");
+                self.uint(*rev);
+                self.bulk(b"seq");
+                self.uint(u64::from(*seq));
+                return;
+            }
+            OpResult::Deleted { rev, existed } => {
+                self.map(2);
+                self.bulk(b"deleted");
+                self.boolean(*existed);
+                self.bulk(b"rev");
+                self.uint(*rev);
+                return;
+            }
+            OpResult::Txn { rev, results } => {
+                self.map(2);
+                self.bulk(b"results");
+                self.arr(results.len());
+                results.iter().for_each(|x| self.result(x));
+                self.bulk(b"rev");
+                self.uint(*rev);
+                return;
+            }
+            OpResult::Swept { rev, removed } => ((&b"removed"[..], *removed), *rev),
+            OpResult::Count { rev, n } => ((&b"count"[..], *n), *rev),
+            OpResult::Fired { rev, events } => ((&b"fired"[..], events.len() as u64), *rev),
+        };
+        // `k` sorts before "rev" in all three.
+        self.map(2);
+        self.bulk(k.0);
+        self.uint(k.1);
+        self.bulk(b"rev");
+        self.uint(v);
+    }
+
+    /// An unsigned JSON number as `json` writes it: a double past `i64::MAX`.
+    fn uint(&mut self, n: u64) {
+        match i64::try_from(n) {
+            Ok(i) => self.int(i),
+            #[allow(clippy::cast_precision_loss)] // what serde_json's `as_f64` gives
+            Err(_) => self.double(n as f64),
+        }
+    }
+
     /// JSON as native RESP: objects → maps, arrays → arrays, and so on.
     pub fn json(&mut self, j: &J) {
         match j {
@@ -203,6 +256,88 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::http::routes::result_json;
+    use loop_core::time::Nanos;
+    use loop_core::{Event, EventId, Value};
+    use std::sync::Arc;
+
+    fn results() -> Vec<OpResult> {
+        let ev = Arc::new(Event {
+            id: EventId {
+                shard: 0,
+                rev: 1,
+                idx: 0,
+            },
+            key: Arc::from("k"),
+            seq: 0,
+            time: Nanos(1),
+            value: Value::None,
+            fired_at: Nanos(2),
+            late_by_ns: 0,
+            missed: 0,
+            delivery_count: 0,
+        });
+        let mut v = Vec::new();
+        for n in [0, 1, i64::MAX as u64, i64::MAX as u64 + 1, u64::MAX] {
+            v.push(OpResult::Put {
+                rev: n,
+                time: Nanos(-5),
+                seq: u32::MAX,
+            });
+            v.push(OpResult::Put {
+                rev: n,
+                time: Nanos(i64::MAX),
+                seq: 0,
+            });
+            v.push(OpResult::Deleted {
+                rev: n,
+                existed: true,
+            });
+            v.push(OpResult::Deleted {
+                rev: n,
+                existed: false,
+            });
+            v.push(OpResult::Swept { rev: n, removed: n });
+            v.push(OpResult::Count { rev: 1, n });
+            v.push(OpResult::Fired {
+                rev: n,
+                events: vec![ev.clone(); 3],
+            });
+        }
+        let flat = v.clone();
+        v.push(OpResult::Txn {
+            rev: 9,
+            results: flat.clone(),
+        });
+        v.push(OpResult::Txn {
+            rev: u64::MAX,
+            results: vec![],
+        });
+        v.push(OpResult::Txn {
+            rev: 1,
+            results: vec![OpResult::Txn {
+                rev: 2,
+                results: flat,
+            }],
+        });
+        v
+    }
+
+    #[test]
+    fn result_is_the_json_reply_byte_for_byte() {
+        for v3 in [false, true] {
+            for r in results() {
+                let (mut a, mut b) = (W { buf: vec![], v3 }, W { buf: vec![], v3 });
+                a.json(&result_json(&r));
+                b.result(&r);
+                assert_eq!(
+                    String::from_utf8_lossy(&a.buf),
+                    String::from_utf8_lossy(&b.buf),
+                    "{r:?} v3={v3}"
+                );
+            }
+        }
+    }
 
     const L: Limits = Limits {
         bulk: 1024,

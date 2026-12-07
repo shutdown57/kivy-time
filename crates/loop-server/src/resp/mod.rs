@@ -1,6 +1,6 @@
 //! The Redis protocol (RESP2 / RESP3) frontend (docs/resp.md).
 
-mod cmds;
+pub(crate) mod cmds;
 pub mod parser;
 mod pubsub;
 

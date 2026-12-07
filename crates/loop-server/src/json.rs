@@ -267,7 +267,13 @@ pub fn value(v: &Value) -> J {
 
 #[must_use]
 pub fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    const D: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(2 * b.len());
+    for &x in b {
+        s.push(char::from(D[usize::from(x >> 4)]));
+        s.push(char::from(D[usize::from(x & 15)]));
+    }
+    s
 }
 
 /// The reverse of `hex`.
@@ -308,7 +314,8 @@ pub fn parse_value(v: &J, ty: Option<&str>) -> Result<Value, String> {
             Value::float(n.as_f64().ok_or_else(|| bad("float"))?).map_err(|e| e.to_string())?
         }
         (None, J::Array(_) | J::Object(_)) | (Some("json"), _) => {
-            Value::json(&v.to_string()).map_err(|e| e.to_string())?
+            // Same bytes as `Value::json(&v.to_string())`, without parsing them again.
+            Value::json_raw(serde_json::value::to_raw_value(v).map_err(|e| e.to_string())?)
         }
         (Some("bytes"), J::String(s)) => Value::Bytes(unhex(s)?.into()),
         (Some(t @ ("none" | "string" | "bool" | "int" | "float" | "bytes")), _) => {
@@ -324,7 +331,71 @@ pub fn parse_value(v: &J, ty: Option<&str>) -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
+
+    fn any_json() -> impl Strategy<Value = J> {
+        let leaf = prop_oneof![
+            Just(J::Null),
+            any::<bool>().prop_map(J::from),
+            any::<i64>().prop_map(J::from),
+            any::<u64>().prop_map(J::from),
+            any::<f64>()
+                .prop_filter("finite", |f| f.is_finite())
+                .prop_map(J::from),
+            any::<String>().prop_map(J::from),
+        ];
+        leaf.prop_recursive(4, 64, 8, |inner| {
+            prop_oneof![
+                proptest::collection::vec(inner.clone(), 0..8).prop_map(J::Array),
+                proptest::collection::btree_map(any::<String>(), inner, 0..8)
+                    .prop_map(|m| J::Object(m.into_iter().collect())),
+            ]
+        })
+    }
+
+    /// The bytes stored for a JSON value are what the old two-parse path stored.
+    fn same_as_before(v: &J) {
+        let old = Value::json(&v.to_string()).unwrap();
+        let new = parse_value(v, Some("json")).unwrap();
+        let (Value::Json(a), Value::Json(b)) = (&old, &new) else {
+            panic!("json values")
+        };
+        assert_eq!(a.get(), b.get());
+        assert_eq!(old.size(), new.size());
+    }
+
+    proptest! {
+        #[test]
+        fn stored_json_is_unchanged(v in any_json()) {
+            same_as_before(&v);
+        }
+    }
+
+    #[test]
+    fn hex_is_two_lowercase_digits_per_byte() {
+        let all: Vec<u8> = (0..=255).collect();
+        let want: String = all.iter().map(|x| format!("{x:02x}")).collect();
+        assert_eq!(hex(&all), want);
+        assert_eq!(unhex(&want).unwrap(), all);
+        assert_eq!(hex(&[]), "");
+    }
+
+    #[test]
+    fn stored_json_is_unchanged_on_odd_input() {
+        for text in [
+            r#"{"b":1,"a":2,"b":3}"#,
+            r#"{"x":"\u0041\n\u00e9\ud83d\ude00\"\\"}"#,
+            "[1e300,-0,-0.0,0.1,12345678901234567,1.7976931348623157e308,5e-324]",
+            "[18446744073709551615,-9223372036854775808]",
+            " { \"spaced\" : [ 1 , 2 ] } ",
+            "\"just a string\"",
+            "[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]",
+        ] {
+            same_as_before(&serde_json::from_str(text).unwrap());
+        }
+    }
 
     #[test]
     fn values() {

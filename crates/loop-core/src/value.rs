@@ -35,6 +35,12 @@ impl Value {
         Ok(Self::Json(Arc::from(raw)))
     }
 
+    /// Wraps JSON already checked, e.g. from `serde_json::value::to_raw_value`.
+    #[must_use]
+    pub fn json_raw(raw: Box<RawValue>) -> Self {
+        Self::Json(Arc::from(raw))
+    }
+
     /// # Errors
     /// `InvalidArgument` for NaN and infinities.
     pub fn float(f: f64) -> Result<Self, Error> {

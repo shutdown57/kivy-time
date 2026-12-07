@@ -209,6 +209,11 @@ fn auth_and_scopes() {
         "read-only token can't write"
     );
     assert!(
+        c.cmd(&["LOOP.SET", "k", "now", "COUNT", "-1"])
+            .starts_with("-NOPERM"),
+        "the scope check comes before body errors"
+    );
+    assert!(
         c.cmd(&["LOOP.DEL", "k"]).starts_with("-NOPERM"),
         "routed commands carry the token"
     );
@@ -223,6 +228,16 @@ fn auth_and_scopes() {
             .starts_with("%7")
     );
     assert!(c.cmd(&["LOOP.SET", "k", "now"]).starts_with("%3"));
+    assert!(
+        c.cmd(&["LOOP.SET", "k", "now", "DURABILITY", "x", "COUNT", "-1"])
+            .starts_with("-ERR bad durability"),
+        "durability is checked before the body"
+    );
+    assert_eq!(
+        c.cmd(&["LOOP.SET", "k", "now", "MAXENTRIES", "-1", "COUNT", "-2"]),
+        "-ERR invalid value: integer `-2`, expected u64\r\n",
+        "body errors as before: the first bad field in sorted order"
+    );
 }
 
 fn rs(s: &Server, resp3: bool) -> redis::Connection {

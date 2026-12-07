@@ -19,7 +19,7 @@ use super::{CLIENTS, Server};
 use crate::http::St;
 use crate::http::auth::{Need, Principal};
 use crate::http::problem::ApiError;
-use crate::http::routes::{Opts, WriteBody, pct, result_json};
+use crate::http::routes::{Opts, WriteBody, pct};
 use crate::json::Out;
 
 pub enum Flow {
@@ -224,6 +224,14 @@ fn write_body(args: &[Vec<u8>], name: &str) -> R<(String, Parsed)> {
     Ok((utf8(key)?, p))
 }
 
+/// The `WriteBody` that `batchable` builds for `LOOP.SET args...` (no auth,
+/// no store): the RESP→body step alone, for `benches/json.rs`.
+#[doc(hidden)]
+pub fn resp_write(args: &[Vec<u8>]) -> R<WriteBody> {
+    let (_, parsed) = write_body(args, "LOOP.SET")?;
+    serde_json::from_value(J::Object(parsed.body)).map_err(|e| ApiError::bad(e.to_string()))
+}
+
 // ---- pipelined writes ----
 
 /// What a batchable write turned into, before submitting.
@@ -302,7 +310,7 @@ pub async fn flush(st: &St, batch: &mut Vec<Pending>, w: &mut W) {
     for (it, plain) in items {
         match it.and_then(|()| results.next().expect("one per op").map_err(ApiError::from)) {
             Ok(_) if plain => w.ok(),
-            Ok(r) => w.json(&result_json(&r)),
+            Ok(r) => w.result(&r),
             Err(e) => w.err(&err_line(&e)),
         }
     }
