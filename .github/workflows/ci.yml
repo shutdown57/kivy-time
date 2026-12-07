@@ -106,6 +106,17 @@ jobs:
       - run: cargo build --release -p loop-cli
       - run: tests/clients/run.sh target/release/loop
 
+  lazyfs:
+    # Power loss: LazyFS (FUSE, in a container) drops every unsynced byte
+    # after a SIGKILL. memory, vlog and fjall, in group and async mode.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p loop-cli
+      - run: tests/chaos/lazyfs.sh target/release/loop
+
   examples:
     runs-on: ubuntu-24.04
     steps:

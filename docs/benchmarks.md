@@ -311,5 +311,23 @@ namespace). 300 KB values until the disk is full:
 - After moving the data to a bigger filesystem and restarting, all 166
   acknowledged writes are there, and new writes work.
 
-**Not run:** LazyFS (power-loss simulation) isn't installed, and a slow disk
-needs `dm-delay` (root). Both run only on a host prepared for them, never in a VM.
+**Power loss** (`tests/chaos/lazyfs.sh`, also a CI job). LazyFS 0.3.1 runs
+in a container (`/dev/fuse`, not a VM) under the data directory. One writer
+issues sequential `loop set` calls for 1–3 s, then the server is SIGKILLed,
+`lazyfs::clear-cache` drops every byte that wasn't fsynced, and the server
+restarts. 5 runs per case:
+
+| Engine | `group` | `async` |
+|---|---|---|
+| memory | 5/5, no acknowledged write lost | 5/5, nothing lost |
+| memory + vlog (5 KB values) | 5/5, no acknowledged write lost | 5/5, nothing lost |
+| fjall | 5/5, no acknowledged write lost | 5/5, nothing lost |
+
+Recovery was clean every time, and the keys were always a contiguous prefix
+of the writes. A self-check first confirms that the fault drops unsynced
+data and keeps fsynced data. A mutant WAL that skipped `fdatasync` failed
+every memory and vlog case: everything was lost, against 150–900 acknowledged
+writes. `async` lost nothing here because one sequential writer never gets
+ahead of the flusher; the check allows up to 100 ms of writes.
+
+**Not run:** a slow disk needs `dm-delay` (root).
