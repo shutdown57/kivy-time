@@ -1,0 +1,6 @@
+# Timing smoke tests measure scheduler lateness and write-before-due windows:
+# run them alone, not beside the fjall and crash tests competing for the CPU
+# (on a 4-core CI runner that pushed lateness_smoke's p99 past 50 ms).
+[[profile.default.overrides]]
+filter = 'package(kivy-time-core) & binary(scheduler) & (test(=lateness_smoke) | test(=burst_same_nanosecond))'
+threads-required = "num-test-threads"
