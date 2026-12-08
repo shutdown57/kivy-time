@@ -25,3 +25,12 @@ fuzz secs="60":
 hygiene:
     typos
     cargo shear
+
+# The documentation site from docs/ into site/.output/public (Node, see site/.nvmrc).
+# .data is the content cache; its key ignores the docs.ts hook, so it is cleared.
+site:
+    cd site && npm ci && rm -rf .data && npm run generate && python3 check.py
+
+# The documentation site with live reload of docs/.
+site-dev:
+    cd site && npm install && rm -rf .data && npm run dev

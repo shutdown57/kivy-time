@@ -95,6 +95,33 @@ The `fuzz` workflow runs each target for 10 minutes every night.
   - `typos`, `cargo shear`
   - `cargo-semver-checks` of `kivy-time-core` and `kivy-time-client` against the last `v*` tag
 
+`.github/workflows/site.yml` builds and checks the documentation site
+([Documentation site](#documentation-site)).
+
+## Documentation site
+
+`site/` builds these pages into a static site with Nuxt
+([Docus](https://docus.dev)). `docs/` stays the only source: the site reads it
+at build time and changes nothing in it. It needs Node (version in
+`site/.nvmrc`).
+
+```sh
+just site       # build into site/.output/public, then check it
+just site-dev   # http://localhost:3000, reloads when docs/ changes
+```
+
+- **Where a page goes.** Its group and order come from the tables in
+  [README.md](README.md), so a page missing from there fails the build. Its
+  title is its `# ` heading.
+- **Links.** `x.md#anchor` links become site links, `../path` links become
+  GitHub links, `openapi.json` becomes the API reference at `/api`. A link the
+  site can't map fails the build.
+- **Diagrams.** A ` ```mermaid ` block is drawn as a diagram.
+- **Check.** `site/check.py` fails when a page is missing or an internal link
+  or `#anchor` in the built site doesn't resolve. The `site` workflow runs the
+  build and the check when `docs/` or `site/` changes, and keeps the result as
+  an artifact. Nothing is deployed.
+
 ## Changing formats
 
 - **On-disk format.** Bump `FORMAT_VERSION` (`manifest.rs`) and add a

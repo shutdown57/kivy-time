@@ -4,7 +4,7 @@ extend-ignore-re = ["[0-9a-f]{16,}"]
 
 [files]
 # Deliberately misspelled config keys (the test checks the "did you mean" hint).
-extend-exclude = ["crates/kivy-time-server/tests/config.rs", "fuzz/corpus"]
+extend-exclude = ["crates/kivy-time-server/tests/config.rs", "fuzz/corpus", "site/package-lock.json"]
 
 [default.extend-words]
 flate = "flate" # flate2, the crate

@@ -7,3 +7,8 @@ packaging/compose/kivy-time.toml
 fuzz/target
 fuzz/artifacts
 fuzz/coverage
+site/node_modules/
+site/.nuxt/
+site/.output/
+site/.data/
+site/dist
