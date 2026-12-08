@@ -38,7 +38,9 @@ The project was called loop before. The data format and tokens did not
 change, but every name and default location did ([CHANGELOG](../CHANGELOG.md)).
 
 1. **Stop the old server.** `systemctl disable --now loop` (or
-   `systemctl --user disable --now loop`), or stop its container.
+   `systemctl --user disable --now loop`), or stop its container. Installing
+   the `kivy-time` package (.deb, .rpm, Arch) then removes the `loop` package;
+   its data stays where it was, so step 2 still applies.
 2. **Move the data** (the server must be stopped), or set `server.data_dir` to
    the old directory instead:
 

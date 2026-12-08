@@ -10,6 +10,9 @@ license=('MIT OR Apache-2.0')
 depends=('gcc-libs' 'glibc')
 makedepends=('cargo')
 backup=('etc/kivy-time/kivy-time.toml')
+# The project was called loop.
+conflicts=('loop')
+replaces=('loop')
 # makepkg's lto compiles aws-lc-sys's C to GCC LTO objects that rust-lld can't link.
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")

@@ -10,6 +10,12 @@ maintainer: kivy-time developers
 description: Time-keyed store and scheduler
 homepage: https://github.com/shutdown57/kivy-time
 license: MIT OR Apache-2.0
+# The project was called loop: replace its package (rpm: Obsoletes) and never
+# install both.
+replaces:
+  - loop
+conflicts:
+  - loop
 contents:
   - src: target/release/kivy-time
     dst: /usr/bin/kivy-time

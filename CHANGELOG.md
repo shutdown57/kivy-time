@@ -22,7 +22,7 @@ First release in preparation: protocol 1, on-disk format 1, HTTP API v1.
 | Webhook event type | `loop.due` | `kivy-time.due` |
 | Metrics, log targets | `loop_*`, `loop::access`, `loop::slow` | `kivy_time_*`, `kivy_time::access`, `kivy_time::slow` |
 | New tokens | `loop_…` | `kt_…` |
-| systemd units, packages, image | `loop.service`, `loop`, `ghcr.io/shutdown57/kv-time` | `kivy-time.service`, `kivy-time`, `ghcr.io/shutdown57/kivy-time` |
+| systemd units, packages, image | `loop.service`, `loop`, `ghcr.io/shutdown57/kv-time` | `kivy-time.service`, `kivy-time` (replaces and conflicts with `loop`), `ghcr.io/shutdown57/kivy-time` |
 
 The data format and tokens are unchanged: old WAL segments and snapshots (magic `LOOP`) are read, and `loop_…` tokens are accepted. But every default location moved, so an upgraded server starts empty until its data is moved. Step by step, in [docs/upgrade.md](docs/upgrade.md#moving-from-loop-to-kivy-time):
 - stop the old server (`systemctl disable --now loop`);

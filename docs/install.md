@@ -39,6 +39,9 @@ a release tag, runs the test suite in `check()`, and installs:
 cd packaging/arch && makepkg -si
 ```
 
+The package replaces and conflicts with `loop`, the project's old name, so
+installing it removes an installed `loop` package.
+
 ## Debian, Ubuntu, Fedora (.deb, .rpm)
 
 `packaging/nfpm.yaml` builds both formats from a release build with
@@ -50,6 +53,9 @@ target/release/kivy-time man --dir target/man
 for s in bash zsh fish; do target/release/kivy-time completions $s > target/kivy-time.$s; done
 VERSION=0.1.0 ARCH=amd64 nfpm pkg -f packaging/nfpm.yaml -p deb -t target/   # or -p rpm
 ```
+
+Both packages replace and conflict with `loop`, the project's old name
+(`Replaces`/`Conflicts` in the .deb, `Obsoletes`/`Conflicts` in the .rpm).
 
 ## What the packages install
 
