@@ -168,7 +168,7 @@ async fn sub_events(
                     return None;
                 }
                 match fetch_wait(&st, &name, &consumer, 100, Duration::from_secs(1)).await {
-                    Ok(v) => buf.extend(v),
+                    Ok((v, _)) => buf.extend(v),
                     Err(e) => {
                         let ev = SseEvent::default()
                             .event("error")

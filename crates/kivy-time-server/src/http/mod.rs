@@ -404,11 +404,14 @@ async fn request_id(State(st): State<St>, req: Request, next: Next) -> Response 
         .get(header::CONTENT_TYPE)
         .is_some_and(|v| v.as_bytes().starts_with(b"text/event-stream"))
         || resp.status() == axum::http::StatusCode::SWITCHING_PROTOCOLS;
+    // A long poll's wait is deliberate: only the rest counts.
+    let waited = resp.extensions().get::<Waited>().map_or(Duration::ZERO, |w| w.0);
+    let busy = took.saturating_sub(waited);
     if let Some(slow) = st.slow_op
-        && took >= slow
+        && busy >= slow
         && !streaming
     {
-        tracing::warn!(target: "kivy_time::slow", %method, path, status = resp.status().as_u16(), ms = took.as_millis(), token, request_id = %id, "slow request");
+        tracing::warn!(target: "kivy_time::slow", %method, path, status = resp.status().as_u16(), ms = busy.as_millis(), waited_ms = waited.as_millis(), token, request_id = %id, "slow request");
     }
     resp
 }
@@ -449,6 +452,10 @@ async fn authenticate(
 /// The token name, for the access and slow-request logs.
 #[derive(Clone)]
 struct Caller(Arc<str>);
+
+/// Time a long poll spent waiting for events, left out of the slow-request log.
+#[derive(Clone, Copy)]
+pub(crate) struct Waited(pub Duration);
 
 /// Concurrency limit and timeout, for request/response routes only.
 async fn limit(State(st): State<St>, req: Request, next: Next) -> Result<Response, ApiError> {

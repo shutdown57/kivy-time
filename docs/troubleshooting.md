@@ -66,7 +66,7 @@ backup of the directory first (`cp -a`) costs nothing. See
 
 The flush lag of each shard is `kivy_time_shard_rev - kivy_time_shard_durable_rev`.
 Slow requests are logged at `warn` (target `kivy_time::slow`) once they pass
-`log.slow_op_ms`.
+`log.slow_op_ms`; the time a long poll spends waiting is not counted.
 
 ## Fires are late or missing
 

@@ -1249,7 +1249,8 @@ struct ReadBody {
     wait: Option<String>,
 }
 
-/// `fetch`, polling until something arrives or `wait` passes.
+/// `fetch`, polling until something arrives or `wait` passes. Also returns
+/// the time spent asleep between polls, which the slow-request log leaves out.
 // ponytail: polls (2 → 200 ms backoff); a per-subscription notify would cut the latency.
 pub async fn fetch_wait(
     st: &St,
@@ -1257,15 +1258,18 @@ pub async fn fetch_wait(
     consumer: &str,
     max: usize,
     wait: Duration,
-) -> Result<Vec<Arc<Event>>> {
+) -> Result<(Vec<Arc<Event>>, Duration)> {
     let end = tokio::time::Instant::now() + wait;
     let mut pause = Duration::from_millis(2);
+    let mut slept = Duration::ZERO;
     loop {
         let got = st.db.fetch(name, consumer, max).await?;
         if !got.is_empty() || tokio::time::Instant::now() >= end || st.stopping() {
-            return Ok(got);
+            return Ok((got, slept));
         }
-        tokio::time::sleep(pause.min(end - tokio::time::Instant::now())).await;
+        let t = tokio::time::Instant::now();
+        tokio::time::sleep(pause.min(end - t)).await;
+        slept += t.elapsed();
         pause = (pause * 2).min(Duration::from_millis(200));
     }
 }
@@ -1294,7 +1298,7 @@ async fn sub_read(
         .map_err(ApiError::bad)?
         .unwrap_or_default()
         .min(cap);
-    let got = fetch_wait(
+    let (got, slept) = fetch_wait(
         &st,
         &name,
         r.consumer.as_deref().unwrap_or("http"),
@@ -1302,7 +1306,9 @@ async fn sub_read(
         wait,
     )
     .await?;
-    Ok(Json(events_json(&st.out(&o)?, &got)).into_response())
+    let mut resp = Json(events_json(&st.out(&o)?, &got)).into_response();
+    resp.extensions_mut().insert(super::Waited(slept));
+    Ok(resp)
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]

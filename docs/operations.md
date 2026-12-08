@@ -74,7 +74,7 @@ Configured in `[log]` (see [config.md](config.md)). `RUST_LOG` overrides `log.le
 - **`json` format** writes one object per line: `timestamp` (RFC 3339, nanoseconds), `level`, `target`, `message`, the event's fields, and the current `span`.
 - **Panics** are logged at `error` with target `panic` before the default panic message.
 - **Access log:** off unless `log.access_log = true`. Target `kivy_time::access`, at `info`: one line per HTTP request (method, path, status, µs, token name, request id) and per Unix-socket request (op, peer uid, µs).
-- **Slow requests:** target `kivy_time::slow`, at `warn`, for requests that take at least `log.slow_op_ms` (100 ms; `0` = off). Watch streams are not counted.
+- **Slow requests:** target `kivy_time::slow`, at `warn`, for requests that take at least `log.slow_op_ms` (100 ms; `0` = off). Watch streams, and the time a long poll (`subs/{name}/read` with `wait`) spends waiting, are not counted.
 - **WAL warnings,** each at most once every 10 s per shard:
   - `writes stalled: durability.max_unflushed_bytes / max_unflushed_age_ms reached (the disk is behind)`
   - `slow WAL fdatasync (the disk is slow or busy)`: one fsync took 500 ms or more.

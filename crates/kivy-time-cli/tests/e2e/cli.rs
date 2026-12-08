@@ -594,10 +594,15 @@ fn access_and_slow_request_logs() {
             && v["token"] == "anonymous"),
         "{log}"
     );
+    // The access log has the whole time; the wait is not slowness.
     assert!(
-        has("kivy_time::slow", &|v| v["path"] == "/v1/subs/s/read"
-            && v["level"] == "WARN"),
+        has("kivy_time::access", &|v| v["path"] == "/v1/subs/s/read"
+            && v["us"].as_str().and_then(|us| us.parse::<u64>().ok()).is_some_and(|us| us >= 300_000)),
         "{log}"
+    );
+    assert!(
+        !has("kivy_time::slow", &|v| v["path"] == "/v1/subs/s/read"),
+        "a long poll's wait is not slow: {log}"
     );
     assert!(
         !has("kivy_time::slow", &|v| v["path"] == "/v1/subs"),
