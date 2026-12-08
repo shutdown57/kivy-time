@@ -28,7 +28,7 @@ RUN cargo build --release --locked -p kivy-time-cli --features kivy-time-cli/mim
     && strip target/release/kivy-time \
     && mkdir /data
 
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS alpine
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS alpine
 # apk upgrade: security fixes land before the next base-image digest does.
 # ca-certificates: HTTPS webhooks verify against the system roots. No tzdata
 # needed: the binary bundles the tz database.
