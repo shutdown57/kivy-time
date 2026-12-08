@@ -6,6 +6,16 @@ use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_kivy-time");
 
+/// The binary, with paths from `HOME` only: CI runners set `XDG_*`, which
+/// would point config, data and socket lookups outside the test dir.
+fn kt() -> Command {
+    let mut c = Command::new(BIN);
+    for v in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"] {
+        c.env_remove(v);
+    }
+    c
+}
+
 struct Server {
     child: Child,
     dir: tempfile::TempDir,
@@ -35,7 +45,7 @@ impl Server {
         for e in extra {
             args.extend(["--set".to_owned(), (*e).to_owned()]);
         }
-        let child = Command::new(BIN)
+        let child = kt()
             .args(&args)
             .env("HOME", d)
             .stdout(Stdio::null())
@@ -86,7 +96,7 @@ impl Drop for Server {
 }
 
 fn run_with(home: &Path, sock: &Path, args: &[&str]) -> (i32, String, String) {
-    let o = Command::new(BIN)
+    let o = kt()
         .args(args)
         .env("HOME", home)
         .env("KIVY_TIME_SOCKET", sock)
@@ -332,7 +342,7 @@ fn admin_tokens_completions_profiles() {
             .contains("_clap_complete_kivy_time")
     );
     assert!(s.ok(&["man"]).contains(".TH kivy-time 1"));
-    let o = Command::new(BIN)
+    let o = kt()
         .args(["--", "kivy-time", "get", "jobs/"])
         .env("HOME", s.dir.path())
         .env("KIVY_TIME_SOCKET", s.sock())

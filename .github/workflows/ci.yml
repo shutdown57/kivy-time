@@ -96,7 +96,7 @@ jobs:
         with:
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get install -y musl-tools
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: cargo test --workspace --target x86_64-unknown-linux-musl --features kivy-time-cli/mimalloc
 
   clients:
@@ -130,7 +130,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24 # global fetch and WebSocket
-      - run: sudo apt-get install -y redis-tools
+      - run: sudo apt-get update && sudo apt-get install -y redis-tools
       # Every example against a fresh server (Rust, Python, Node, shell).
       - run: examples/run.sh
 

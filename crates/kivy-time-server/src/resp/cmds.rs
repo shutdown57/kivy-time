@@ -590,13 +590,8 @@ impl Conn {
             None => b.body(Body::empty()),
         }
         .map_err(|e| ApiError::new(Code::Internal, e.to_string()))?;
-        let resp = self
-            .srv
-            .router
-            .clone()
-            .call(req)
-            .await
-            .map_err(|e| ApiError::new(Code::Internal, e.to_string()))?;
+        // The router's error type is Infallible.
+        let Ok(resp) = self.srv.router.clone().call(req).await;
         let status = resp.status();
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await

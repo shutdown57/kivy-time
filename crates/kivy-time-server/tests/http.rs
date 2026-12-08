@@ -1005,7 +1005,9 @@ fn value_only_writes_generate_keys() {
     let t = key.strip_prefix("logs/").unwrap();
     assert!(t.len() == 30 && t.ends_with('Z'), "{key}");
     let g = s.req("GET", &format!("/v1/keys/{}", http_pct(&key)), &l, None);
-    assert_eq!(g.json()["latest"]["time"], t);
+    // The key pads to 9 digits; output drops trailing zeros: compare instants.
+    let ts = |s: &str| s.parse::<jiff::Timestamp>().unwrap();
+    assert_eq!(ts(g.json()["latest"]["time"].as_str().unwrap()), ts(t));
     assert_eq!(g.json()["latest"]["value"], 1);
     // Time defaults to now, so the entry is already past and silent.
     assert_eq!(g.json()["latest"]["state"], "silent");
