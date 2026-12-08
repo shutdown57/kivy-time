@@ -122,11 +122,13 @@ Set `limits.memory_budget_bytes` below the memory you can give kivy-time, so it 
 
 ## Docker
 
-`Dockerfile`: a static musl build with mimalloc, on `distroless/static`, running as non-root.
+`Dockerfile`: a static musl build with mimalloc, running as non-root (uid 65532). The last stage, `distroless` (on `distroless/static`), is the default; `--target alpine` builds the Alpine variant. Base images are pinned by digest and bumped by Dependabot.
 
 - **Paths:** data and the socket are in the `/data` volume. `/etc/kivy-time/kivy-time.toml` is read if you mount one.
 - **HTTP:** to publish it, listen on `0.0.0.0` inside the container. kivy-time refuses a non-loopback listener without `[[auth.tokens]]`; see `packaging/compose/kivy-time.toml.example`.
 - **Health check:** `HEALTHCHECK` runs `/kivy-time health` over the socket.
 - **io_uring:** Docker's default seccomp profile blocks it, so with `storage.io_uring = true` kivy-time logs a warning and uses std I/O. Allowing it needs a custom seccomp profile.
 - **Monitoring:** `packaging/compose/` runs kivy-time with Prometheus (scraping `/metrics`) and Grafana, with a provisioned "kivy-time" dashboard: writes per second, flush lag and pending entries per shard, and deliveries by outcome.
-- **Images:** `.github/workflows/docker.yml` builds amd64 and arm64 on native runners, checks the health check, and publishes a multi-arch tag on ghcr.io for each release.
+- **Images:** `.github/workflows/docker.yml` builds both variants for amd64 and arm64 on native runners. Each image must pass `packaging/docker-smoke.sh` (health check, socket and token-guarded HTTP, clean SIGTERM stop) and a Trivy scan (no fixable high or critical CVEs) before the multi-arch tags are published on ghcr.io for each release (tags in [install.md](install.md#docker)). Pull requests that touch the image build and test it without pushing. Run the smoke test locally with `packaging/docker-smoke.sh <image>`.
+- **Supply chain:** every image carries BuildKit SBOM and provenance attestations (`docker buildx imagetools inspect ghcr.io/shutdown57/kivy-time:X.Y.Z --format '{{ json .Provenance }}'`). Once the repository is public, the workflow also writes a GitHub artifact attestation: `gh attestation verify oci://ghcr.io/shutdown57/kivy-time:X.Y.Z --owner shutdown57`.
+- **Visibility:** a new ghcr.io package is private. To let anyone pull it, set it public once under the package's settings on GitHub (Package settings → Change visibility).

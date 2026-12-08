@@ -95,14 +95,33 @@ io_uring syscall filter and the `systemd-analyze security` score are in
 ## Docker
 
 ```sh
-docker run -v kivy-time-data:/data -p 127.0.0.1:7170:7170 ghcr.io/shutdown57/kivy-time
+docker run -d --name kivy-time -v kivy-time-data:/data ghcr.io/shutdown57/kivy-time
+docker exec kivy-time kivy-time set hello +1m --int 1
 ```
 
-The image is a static musl build on `distroless/static`, running as non-root.
-Data and the socket live in the `/data` volume. A mounted
-`/etc/kivy-time/kivy-time.toml` is read. To publish the HTTP port, the server must
-listen on `0.0.0.0` inside the container. kivy-time refuses a non-loopback
-listener without at least one token.
+The image is a static musl build running as non-root (uid 65532), in two
+variants with the same binary:
+
+| Tags | Base | Use |
+|---|---|---|
+| `latest`, `X.Y.Z`, `X.Y` | `distroless/static` | The default: no shell, smallest attack surface |
+| `alpine`, `X.Y.Z-alpine`, `X.Y-alpine` | Alpine | A shell and `apk`, for [hooks](events.md) that run scripts and for debugging |
+
+Both are multi-arch (amd64, arm64), carry SBOM and provenance attestations,
+and pass a smoke test and a Trivy scan before they are tagged. Data and the
+socket live in the `/data` volume; the volume works with either variant. A
+mounted `/etc/kivy-time/kivy-time.toml` is read.
+
+To publish the HTTP port, the server must listen on `0.0.0.0` inside the
+container, and kivy-time refuses a non-loopback listener without at least one
+token in the config:
+
+```sh
+kivy-time token create --name admin --scopes admin > token.txt   # line 1 is the token; the rest goes in the config
+tail -n +3 token.txt > kivy-time.toml
+docker run -d -v kivy-time-data:/data -v ./kivy-time.toml:/etc/kivy-time/kivy-time.toml:ro \
+  -e KIVY_TIME_HTTP_LISTEN=0.0.0.0:7170 -p 127.0.0.1:7170:7170 ghcr.io/shutdown57/kivy-time
+```
 
 `packaging/compose/` runs kivy-time with Prometheus and Grafana:
 

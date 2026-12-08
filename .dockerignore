@@ -3,3 +3,7 @@ target
 .remember
 graphify-out
 **/__pycache__
+# The image's toolchain (pinned by digest) builds it; the file would make rustup
+# download "stable" with rustfmt and clippy on every cargo step.
+rust-toolchain.toml
+site
