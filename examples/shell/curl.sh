@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # HTTP API with curl: a write, a read, and the due event from the SSE stream.
 #
-#   LOOP_HTTP=http://127.0.0.1:7170 LOOP_TOKEN=... bash curl.sh
+#   KIVY_TIME_HTTP=http://127.0.0.1:7170 KIVY_TIME_TOKEN=... bash curl.sh
 set -euo pipefail
-base=${LOOP_HTTP:-http://127.0.0.1:7170}
+base=${KIVY_TIME_HTTP:-http://127.0.0.1:7170}
 auth=()
-[[ -n "${LOOP_TOKEN:-}" ]] && auth=(-H "Authorization: Bearer $LOOP_TOKEN")
+[[ -n "${KIVY_TIME_TOKEN:-}" ]] && auth=(-H "Authorization: Bearer $KIVY_TIME_TOKEN")
 key=examples%2Fshell%2Fcurl # keys with '/' are escaped in the path
 
 # Watch first (-N: no buffering), so the event can't be missed.

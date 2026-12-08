@@ -2,7 +2,7 @@
 //! panic, and whatever decodes re-encodes to bytes that decode the same.
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use loop_proto::{Frame, Request, Response};
+use kivy_time_proto::{Frame, Request, Response};
 
 fuzz_target!(|data: &[u8]| {
     let Ok(f) = Frame::parse(data) else { return };

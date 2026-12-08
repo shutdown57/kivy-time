@@ -1,14 +1,14 @@
 # Configuration
 
-`loop` reads TOML. Every setting has a default, and unknown keys are rejected.
+`kivy-time` reads TOML. Every setting has a default, and unknown keys are rejected.
 
 Priority, highest first:
 
 1. `--set section.key=value` on the command line (repeatable)
-2. `LOOP_<SECTION>_<KEY>` environment variables, e.g. `LOOP_LOG_LEVEL=debug`, `LOOP_LIMITS_TXN_MAX_OPS=500`
+2. `KIVY_TIME_<SECTION>_<KEY>` environment variables, e.g. `KIVY_TIME_LOG_LEVEL=debug`, `KIVY_TIME_LIMITS_TXN_MAX_OPS=500`
 3. `--config <file>`
-4. `$XDG_CONFIG_HOME/loop/loop.toml` (default `~/.config/loop/loop.toml`)
-5. `/etc/loop/loop.toml`
+4. `$XDG_CONFIG_HOME/kivy-time/kivy-time.toml` (default `~/.config/kivy-time/kivy-time.toml`)
+5. `/etc/kivy-time/kivy-time.toml`
 6. built-in defaults
 
 Files merge table by table: a file sets only the keys it names. Arrays
@@ -16,16 +16,16 @@ Files merge table by table: a file sets only the keys it names. Arrays
 
 ## Overrides
 
-`--set` and `LOOP_<SECTION>_<KEY>` set one key of one section:
+`--set` and `KIVY_TIME_<SECTION>_<KEY>` set one key of one section:
 
 - The value is read as a TOML value (`5`, `true`, `"text"`, `[1, 2]`).
   Anything that isn't valid TOML is taken as a plain string, so
-  `LOOP_TIME_DEFAULT_TZ=Asia/Tehran` works without quotes.
-- The section is the first word after `LOOP_`, matched without case; the rest,
-  lowercased, is the key: `LOOP_LOG_FILE_DIR` is `[log] file_dir`.
+  `KIVY_TIME_TIME_DEFAULT_TZ=Asia/Tehran` works without quotes.
+- The section is the first word after `KIVY_TIME_`, matched without case; the rest,
+  lowercased, is the key: `KIVY_TIME_LOG_FILE_DIR` is `[log] file_dir`.
 - An unknown key is fatal, from the environment too:
-  `LOOP_HTTP_FOO=1 loop serve` refuses to start. Variables whose second word
-  isn't a section (`LOOP_TOKEN`, `LOOP_SOCKET`, `LOOP_PROFILE`) are not config
+  `KIVY_TIME_HTTP_FOO=1 kivy-time serve` refuses to start. Variables whose second word
+  isn't a section (`KIVY_TIME_TOKEN`, `KIVY_TIME_SOCKET`, `KIVY_TIME_PROFILE`) are not config
   and are ignored here.
 - Only one level: `--set webhooks.endpoints.x=1` is an unknown key. Tables
   inside a section (`[[auth.tokens]]`, `[[webhooks.endpoints]]`) and
@@ -33,20 +33,20 @@ Files merge table by table: a file sets only the keys it names. Arrays
   or in a file. `[[hooks]]` has no section, so it can only come from a file.
 
 ```sh
-loop serve --set 'http.listen="127.0.0.1:8080"' --set log.level=debug
-LOOP_DURABILITY_DEFAULT=group loop serve
+kivy-time serve --set 'http.listen="127.0.0.1:8080"' --set log.level=debug
+KIVY_TIME_DURABILITY_DEFAULT=group kivy-time serve
 ```
 
 ## Commands
 
-- `loop config print-default` prints the defaults below.
-- `loop config check` checks the full effective config (files, environment),
-  as `loop serve` would. `loop config check FILE` checks FILE on its own: no
-  `/etc` or XDG file, and no `LOOP_*` variables.
-- `loop config show [-c FILE] [--set …]` prints the effective config, webhook
+- `kivy-time config print-default` prints the defaults below.
+- `kivy-time config check` checks the full effective config (files, environment),
+  as `kivy-time serve` would. `kivy-time config check FILE` checks FILE on its own: no
+  `/etc` or XDG file, and no `KIVY_TIME_*` variables.
+- `kivy-time config show [-c FILE] [--set …]` prints the effective config, webhook
   secrets hidden.
 
-An invalid config stops `loop serve` before it opens anything, and the CLI
+An invalid config stops `kivy-time serve` before it opens anything, and the CLI
 exits with status 2. The message names the setting.
 
 Durations and sizes are plain integers, with the unit in the key name (`_ms`, `_us`, `_secs`, `_bytes`).
@@ -55,7 +55,7 @@ Durations and sizes are plain integers, with the unit in the key name (`_ms`, `_
 
 | Key | Default | Meaning |
 |---|---|---|
-| `data_dir` | see below | Data directory. Unset: `$STATE_DIRECTORY` (set by systemd `StateDirectory=`), else `$XDG_DATA_HOME/loop`, else `~/.local/share/loop`. |
+| `data_dir` | see below | Data directory. Unset: `$STATE_DIRECTORY` (set by systemd `StateDirectory=`), else `$XDG_DATA_HOME/kivy-time`, else `~/.local/share/kivy-time`. |
 | `shutdown_timeout_ms` | `30000` | How long a graceful shutdown waits for clients before closing. |
 
 ## [storage]
@@ -96,7 +96,7 @@ Durations and sizes are plain integers, with the unit in the key name (`_ms`, `_
 | Key | Default | Meaning |
 |---|---|---|
 | `default_tz` | `"UTC"` | IANA zone for civil times without an offset. See [formats.md](formats.md). |
-| `key_format` | `"rfc3339:9"` | Format of the keys that value-only writes generate (`POST /v1/keys`, `LOOP.ADD`, `loop add`): any output format except `relative`. See [formats.md](formats.md#generated-keys). |
+| `key_format` | `"rfc3339:9"` | Format of the keys that value-only writes generate (`POST /v1/keys`, `KT.ADD`, `kivy-time add`): any output format except `relative`. See [formats.md](formats.md#generated-keys). |
 | `key_tz` | `"UTC"` | IANA zone the generated keys are written in. |
 
 ## [scheduler]
@@ -121,7 +121,7 @@ Durations and sizes are plain integers, with the unit in the key name (`_ms`, `_
 
 | Key | Default | Meaning |
 |---|---|---|
-| `path` | unset | Socket path. Unset: `$RUNTIME_DIRECTORY/loop.sock` (systemd), else `$XDG_RUNTIME_DIR/loop/loop.sock`, else `<data_dir>/loop.sock`. |
+| `path` | unset | Socket path. Unset: `$RUNTIME_DIRECTORY/kivy-time.sock` (systemd), else `$XDG_RUNTIME_DIR/kivy-time/kivy-time.sock`, else `<data_dir>/kivy-time.sock`. |
 | `mode` | `0o600` | Socket file mode; `0o660` with `gid` to share it with a group. |
 | `gid` | unset | Group id of the socket file. |
 | `peer_uids` | `[]` | Peer uids allowed (checked with `SO_PEERCRED`). Empty: the server's own uid and root. |
@@ -161,7 +161,7 @@ Durations and sizes are plain integers, with the unit in the key name (`_ms`, `_
 |---|---|---|
 | `tokens` | `[]` | Accepted tokens, as `[[auth.tokens]]` tables (below). Empty: no token needed, which is allowed only with a loopback `http.listen`. |
 
-Each `[[auth.tokens]]` table (`loop token create` prints one):
+Each `[[auth.tokens]]` table (`kivy-time token create` prints one):
 
 | Key | Meaning |
 |---|---|
@@ -211,7 +211,7 @@ Each `[[webhooks.endpoints]]` table:
 | `name` | Unique; 1–64 characters of `A-Z a-z 0-9 - _`. Delivery uses the subscription `webhook/<name>`. |
 | `url` | `http://` or `https://`. Redirects are not followed. |
 | `filter` | `key`, `prefix*`, `*` or empty (everything). |
-| `secrets` | `whsec_<base64>` signing secrets (24–64 bytes). Every secret signs. To rotate, add the new one, update receivers, then drop the old one. `loop config show` and `/v1/admin/config` hide them. |
+| `secrets` | `whsec_<base64>` signing secrets (24–64 bytes). Every secret signs. To rotate, add the new one, update receivers, then drop the old one. `kivy-time config show` and `/v1/admin/config` hide them. |
 
 ## [[hooks]]
 
@@ -230,13 +230,13 @@ Commands run for matching events (docs/webhooks.md). Each `[[hooks]]` table is o
 
 | Key | Default | Meaning |
 |---|---|---|
-| `level` | `"info"` | `EnvFilter` directives, e.g. `info,loop_core=debug`. `RUST_LOG` overrides it. Can be reloaded live. |
+| `level` | `"info"` | `EnvFilter` directives, e.g. `info,kivy_time_core=debug`. `RUST_LOG` overrides it. Can be reloaded live. |
 | `format` | `"text"` | `text` or `json` (one object per line). |
 | `output` | `"stderr"` | `stderr`, `stdout`, `file`, or `journald`. |
 | `file_dir` | unset | Directory for `output = "file"`. Unset: `<data_dir>/log`. |
 | `file_rotation` | `"daily"` | `hourly`, `daily`, or `never`. |
-| `access_log` | `false` | Log every Unix-socket and HTTP request at `info`, target `loop::access`: operation or method and path, status, duration, uid or token name. |
-| `slow_op_ms` | `100` | Log Unix-socket and HTTP requests that take at least this long at `warn`, target `loop::slow`. Watch streams are not counted. `0` = off. |
+| `access_log` | `false` | Log every Unix-socket and HTTP request at `info`, target `kivy_time::access`: operation or method and path, status, duration, uid or token name. |
+| `slow_op_ms` | `100` | Log Unix-socket and HTTP requests that take at least this long at `warn`, target `kivy_time::slow`. Watch streams are not counted. `0` = off. |
 
 ## [metrics]
 

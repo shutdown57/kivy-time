@@ -2,7 +2,7 @@
 **/*.rs.bk
 .remember/
 __pycache__/
-packaging/compose/loop.toml
+packaging/compose/kivy-time.toml
 *.cdx.xml
 fuzz/target
 fuzz/artifacts

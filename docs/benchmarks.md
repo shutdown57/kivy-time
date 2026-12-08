@@ -5,9 +5,9 @@
 Machine: Intel Core i5-14400F (16 threads), Linux 7.3, Rust 1.99, release build. One engine, which is one shard: no WAL, no network.
 
 ```sh
-cargo bench -p loop-core --bench engine                         # 1M keys
-LOOP_BENCH_KEYS=62500 cargo bench -p loop-core --bench engine   # 1M keys spread over 16 shards
-cargo bench -p loop-core --bench memory
+cargo bench -p kivy-time-core --bench engine                         # 1M keys
+KIVY_TIME_BENCH_KEYS=62500 cargo bench -p kivy-time-core --bench engine   # 1M keys spread over 16 shards
+cargo bench -p kivy-time-core --bench memory
 ```
 
 Keys are `key:%08d`; every entry is `Pending` (the worst case: each update also changes the `due` index). Lookups and updates use a fixed pseudo-random key order.
@@ -57,7 +57,7 @@ This is with single keys, `Pending` entries, `Int` values and 12-byte keys. The 
 
 ## P4: recovery
 
-`cargo test --release -p loop-core --test store recovery_speed -- --ignored --nocapture`
+`cargo test --release -p kivy-time-core --test store recovery_speed -- --ignored --nocapture`
 
 | Records replayed | Keys | Time | Rate |
 |---|---|---|---|
@@ -73,7 +73,7 @@ Machine: Intel i5-14400F (6 performance cores with hyperthreading + 4
 efficiency cores = 16 threads), SATA SSD, btrfs. Worst case: random updates
 to 1M keys, every entry pending.
 
-**The engine alone** (`cargo bench -p loop-core --bench engine_par`), N
+**The engine alone** (`cargo bench -p kivy-time-core --bench engine_par`), N
 independent engines on N threads, no WAL:
 
 | Ops per publish | 1 thread | 4 threads | 16 threads |
@@ -86,7 +86,7 @@ copies it. Random updates touch different nodes, so the copying is
 memory-bound and is shared only by ops in the same batch. Larger batches
 (more ops between publishes) help much more than more threads.
 
-**The full write path** (`cargo bench -p loop-core --bench shards`): 8 client
+**The full write path** (`cargo bench -p kivy-time-core --bench shards`): 8 client
 threads, 512 ops per call, 2,048 calls in flight per client, `async`:
 
 | Shards | tmpfs | SSD (4M ops) | SSD (24M ops) |
@@ -117,7 +117,7 @@ SSD the steady state is 1.6M/s.
 ## P7: scheduler lateness
 
 Fire-decision lateness (`late_by_ns`), release build, stock kernel, no CPU
-isolation (`cargo test --release -p loop-core --test scheduler -- --ignored --nocapture`):
+isolation (`cargo test --release -p kivy-time-core --test scheduler -- --ignored --nocapture`):
 
 | | p50 | p99 | max |
 |---|---|---|---|
@@ -129,7 +129,7 @@ isolation (`cargo test --release -p loop-core --test scheduler -- --ignored --no
 
 ## P8: pipelining on one connection
 
-`cargo bench -p loop-client --bench pipeline`. Setup:
+`cargo bench -p kivy-time-client --bench pipeline`. Setup:
 
 - one Unix socket connection
 - 4096 requests in flight
@@ -145,9 +145,9 @@ With one op per request the cost is per request: client task, server task and
 one `submit` each. Merging consecutive `Write` frames into one `submit` was
 tried in P16 and didn't help (see "Plan targets (P16)").
 
-## RESP: pipelined `LOOP.SET` (P11)
+## RESP: pipelined `KT.SET` (P11)
 
-`cargo test --release -p loop-server --test resp bench -- --ignored --nocapture`.
+`cargo test --release -p kivy-time-server --test resp bench -- --ignored --nocapture`.
 The server and the client run in one process on a 16-core desktop, with async
 durability and 2,048,000 or more commands per run. The client counts replies without
 parsing them. Set `B_CONNS` and `B_DEPTH` to change the load.
@@ -165,7 +165,7 @@ several connections into one `submit` (P16) is the next step.
 
 ## fjall vs memory engine (P12)
 
-`cargo test --release -p loop-core --test fjall bench -- --ignored --nocapture`:
+`cargo test --release -p kivy-time-core --test fjall bench -- --ignored --nocapture`:
 4 shards, async durability, one client submitting 1000-op batches one after the
 other, 100,000 keys with 100-byte values, 16-core desktop, tmpfs.
 
@@ -180,7 +180,7 @@ from a lower bound kept in memory.
 
 ## WAL I/O: std vs io_uring (P12)
 
-`LOOP_BENCH_DIR=<dir> cargo test --release -p loop-core --features io-uring --test uring bench -- --ignored --nocapture`.
+`KIVY_TIME_BENCH_DIR=<dir> cargo test --release -p kivy-time-core --features io-uring --test uring bench -- --ignored --nocapture`.
 One shard on a SATA SSD (btrfs, WAL directory NOCOW), 40-byte values, two rounds.
 
 | I/O | group commit (64-op batches, each waits for fsync) | async (1000-op batches) |
@@ -196,8 +196,8 @@ default build.
 ## RESP with a separate client (P16)
 
 `valkey-benchmark` (same tool and options as `redis-benchmark`, from the
-`valkey/valkey:8` image, `--network host`) against `loop serve` with defaults
-(16 shards, `async`), `LOOP.SET bench/__rand_int__ +1h VALUE x`, 100k keys:
+`valkey/valkey:8` image, `--network host`) against `kivy-time serve` with defaults
+(16 shards, `async`), `KT.SET bench/__rand_int__ +1h VALUE x`, 100k keys:
 
 | Connections × pipeline | Shards | ops/s |
 |---|---|---|
@@ -232,7 +232,7 @@ Where the CPU time goes on the RESP path:
 - **The JSON detour:** RESP commands become the HTTP JSON body and go through
   the same `write_op`. For small writes, it costs much less than the earlier
   estimate of 25%: building the body is 0.18 µs and the reply 0.29 µs of the
-  10.5 µs of server CPU per `LOOP.SET` (see "JSON" below).
+  10.5 µs of server CPU per `KT.SET` (see "JSON" below).
 - **glibc malloc lock contention, about 10%:** the mimalloc build is 4–10%
   faster.
 - The rest is socket syscalls, tokio, and the fan-out of each pipeline to up
@@ -246,15 +246,15 @@ made no difference.
 
 ## JSON (P16c)
 
-`taskset -c 2-11 cargo bench -p loop-server --bench json` (micro) and
+`taskset -c 2-11 cargo bench -p kivy-time-server --bench json` (micro) and
 `valkey-benchmark` (valkey/valkey:8, 128 conns × `-P 16`, 4 client threads on
-CPUs 10–15) against `loop serve` (CPUs 0–9, data dir on tmpfs). The server's CPU
+CPUs 10–15) against `kivy-time serve` (CPUs 0–9, data dir on tmpfs). The server's CPU
 per op comes from `/proc/PID/stat` (utime + stime) across each run.
 
 | Workload | ops/s before → after | server CPU per op before → after |
 |---|---|---|
-| `LOOP.SET k +1h VALUE x` | 726k → 726k | 10.5 → 10.5 µs |
-| `LOOP.SET k +1h TYPE json VALUE <1 KB object>` | 181k → 200k | 50 → 44.5 µs |
+| `KT.SET k +1h VALUE x` | 726k → 726k | 10.5 → 10.5 µs |
+| `KT.SET k +1h TYPE json VALUE <1 KB object>` | 181k → 200k | 50 → 44.5 µs |
 
 | Micro bench | Before | After |
 |---|---|---|
@@ -307,12 +307,12 @@ run-to-run noise).
 
 ## Round-trip latency (P16)
 
-`cargo test --release -p loop-cli --test latency -- --ignored --nocapture`:
-the real `loop serve`, 10,000 keys, one `get` at a time, random keys, idle machine.
+`cargo test --release -p kivy-time-cli --test latency -- --ignored --nocapture`:
+the real `kivy-time serve`, 10,000 keys, one `get` at a time, random keys, idle machine.
 
 | Path | p50 | p99 | p99.9 | Target (p99) |
 |---|---|---|---|---|
-| Unix socket (`loop-client`) | 8.5 µs | 21.6 µs | 59 µs | < 30 µs |
+| Unix socket (`kivy-time-client`) | 8.5 µs | 21.6 µs | 59 µs | < 30 µs |
 | HTTP/1.1 keep-alive | 19.5 µs | 49.2 µs | 124 µs | < 200 µs |
 
 ## Plan targets (P16)
@@ -336,13 +336,13 @@ per submit. The change was dropped. Finding the real cost needs a profiler
 
 ## Soak and chaos (P16)
 
-`LOOP_SOAK_SECS=900 cargo test --release -p loop-cli --test soak -- --ignored --nocapture`.
+`KIVY_TIME_SOAK_SECS=900 cargo test --release -p kivy-time-cli --test soak -- --ignored --nocapture`.
 
 **`soak_steady`:** the real server (4 shards, 4 MiB segments, fired events kept
 60 s). Four writers do `group` writes over 8,000 keys (every fifth write
 schedules a fire 1 s ahead), with one watch, one durable subscription
 (fetch + ack), and socket and HTTP reads. RSS, fds and the server's own
-`loop_entries` / `loop_events_retained` are sampled every 5 s.
+`kivy_time_entries` / `kivy_time_events_retained` are sampled every 5 s.
 
 | Run | Writes | RSS | fds |
 |---|---|---|---|
@@ -362,7 +362,7 @@ retained fired event until the window or `events.replay_max_events` caps it.
 **`soak_sigkill`:** the same writers while the server is SIGKILLed every
 0.5–3 s and restarted. After each restart, every key must hold at least its
 last acknowledged value. 5 minutes: more than 120 kills, no acknowledged write
-lost. (`crates/loop-core/tests/crash.rs` covers the same at the store level.)
+lost. (`crates/kivy-time-core/tests/crash.rs` covers the same at the store level.)
 
 **ENOSPC** (`tests/chaos/enospc.sh`, no root: a 48 MiB tmpfs in a user + mount
 namespace). 300 KB values until the disk is full:
@@ -374,7 +374,7 @@ namespace). 300 KB values until the disk is full:
 
 **Power loss** (`tests/chaos/lazyfs.sh`, also a CI job). LazyFS 0.3.1 runs
 in a container (`/dev/fuse`, not a VM) under the data directory. One writer
-issues sequential `loop set` calls for 1–3 s, then the server is SIGKILLed,
+issues sequential `kivy-time set` calls for 1–3 s, then the server is SIGKILLed,
 `lazyfs::clear-cache` drops every byte that wasn't fsynced, and the server
 restarts. 5 runs per case:
 

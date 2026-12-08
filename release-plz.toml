@@ -11,9 +11,9 @@ semver_check = false
 
 # One version, one tag and one changelog for the whole workspace.
 [[package]]
-name = "loop-cli"
+name = "kivy-time-cli"
 git_tag_name = "v{{ version }}"
 git_tag_enable = true
 changelog_update = true
 changelog_path = "CHANGELOG.md"
-changelog_include = ["loop-core", "loop-proto", "loop-client", "loop-server"]
+changelog_include = ["kivy-time-core", "kivy-time-proto", "kivy-time-client", "kivy-time-server"]

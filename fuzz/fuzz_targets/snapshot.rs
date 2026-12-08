@@ -2,7 +2,7 @@
 //! way `snapshot::load` does.
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use loop_core::codec::Dec;
+use kivy_time_core::codec::Dec;
 
 fuzz_target!(|data: &[u8]| {
     let mut d = Dec::new(data);

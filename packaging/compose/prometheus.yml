@@ -1,6 +1,6 @@
 global:
   scrape_interval: 5s
 scrape_configs:
-  - job_name: loop
+  - job_name: kivy-time
     static_configs:
-      - targets: ["loop:7170"]
+      - targets: ["kivy-time:7170"]

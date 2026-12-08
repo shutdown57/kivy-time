@@ -2,7 +2,7 @@
 //! fire time is never before the start (`next_civil` is at-or-after).
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use loop_core::schedule::{Cron, ScheduleSpec};
+use kivy_time_core::schedule::{Cron, ScheduleSpec};
 
 fuzz_target!(|data: &[u8]| {
     let Ok(s) = std::str::from_utf8(data) else {

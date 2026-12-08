@@ -1,33 +1,33 @@
 # Client libraries
 
-Rust programs use `loop-client`, which speaks the Unix-socket protocol.
-Other languages use HTTP or the Redis protocol, which need no loop-specific
+Rust programs use `kivy-time-client`, which speaks the Unix-socket protocol.
+Other languages use HTTP or the Redis protocol, which need no kivy-time-specific
 library. To embed the database in your own process, with no server, use
-`loop_core::Db` (`examples/rust/embedded.rs`).
+`kivy_time_core::Db` (`examples/rust/embedded.rs`).
 
-## Rust: `loop-client`
+## Rust: `kivy-time-client`
 
 The crates are not on crates.io. Depend on the git repository, pinned to a
 commit (or to a `v<version>` tag once releases exist):
 
 ```toml
 [dependencies]
-loop-client = { git = "https://github.com/shutdown57/kv-time", rev = "<commit>" }
+kivy-time-client = { git = "https://github.com/shutdown57/kivy-time", rev = "<commit>" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
-`loop-client` re-exports `loop_core`, so one dependency gives every type:
+`kivy-time-client` re-exports `kivy_time_core`, so one dependency gives every type:
 `Op`, `Value`, `Filter`, `Cursor`, `SubConfig`, and `time::Nanos`, which
 converts to and from `jiff::Timestamp`. Build the API docs locally with
-`cargo doc -p loop-client --open`.
+`cargo doc -p kivy-time-client --open`.
 
 ### Connecting
 
 ```rust
-use loop_client::{Backoff, Client};
+use kivy_time_client::{Backoff, Client};
 
-let c = loop_client::retry(Backoff::default(), || {
-    Client::connect("/run/loop/loop.sock".as_ref(), None)
+let c = kivy_time_client::retry(Backoff::default(), || {
+    Client::connect("/run/kivy-time/kivy-time.sock".as_ref(), None)
 })
 .await?;
 println!("server {}", c.welcome().server_version);
@@ -54,7 +54,7 @@ println!("server {}", c.welcome().server_version);
 `Durability::Default` uses the server's `[durability] default`. `Async`,
 `Group` and `Sync` are in [durability.md](durability.md).
 
-Ops come from `loop_core`: `Op::Set`, `Op::Append`, `Op::Del`, `Op::Repeat`,
+Ops come from `kivy_time_core`: `Op::Set`, `Op::Append`, `Op::Del`, `Op::Repeat`,
 `Op::Defer`, `Op::Txn`. `Op::cas(key, mod_rev, op)` is a compare-and-set;
 `mod_rev` 0 means create-only.
 
@@ -102,7 +102,7 @@ subscription: `sub_create`, `fetch`, `ack`, `nack`, `claim`, `dlq`,
 server:
 
 ```sh
-LOOP_SOCKET=$XDG_RUNTIME_DIR/loop/loop.sock cargo run -p loop-client --example client
+KIVY_TIME_SOCKET=$XDG_RUNTIME_DIR/kivy-time/kivy-time.sock cargo run -p kivy-time-client --example client
 ```
 
 ## Other languages
@@ -110,7 +110,7 @@ LOOP_SOCKET=$XDG_RUNTIME_DIR/loop/loop.sock cargo run -p loop-client --example c
 | Protocol | Good for | Reference |
 |---|---|---|
 | HTTP + SSE / WebSocket | any language, browsers, remote clients with tokens | [http.md](http.md), [openapi.json](openapi.json) (OpenAPI 3.1, also served at `/v1/openapi.json`) |
-| Redis protocol | languages with a Redis client; pipelining | [resp.md](resp.md). Send `LOOP.*` commands with your client's raw-command call, e.g. `r.execute_command("LOOP.SET", ...)` in redis-py, `redis.call(...)` in ioredis. |
+| Redis protocol | languages with a Redis client; pipelining | [resp.md](resp.md). Send `KT.*` commands with your client's raw-command call, e.g. `r.execute_command("KT.SET", ...)` in redis-py, `redis.call(...)` in ioredis. |
 | Unix socket | local, lowest latency | [protocol.md](protocol.md): framing, handshake, flow control, every message |
 
 - **Generated clients.** OpenAPI generators can produce an HTTP client from

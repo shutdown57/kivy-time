@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# The `loop` CLI against a running server (socket from LOOP_SOCKET or the
-# config, token from LOOP_TOKEN).
+# The `kivy-time` CLI against a running server (socket from KIVY_TIME_SOCKET or the
+# config, token from KIVY_TIME_TOKEN).
 set -euo pipefail
-loop set examples/shell/cli +1s --value hello
-loop get examples/shell/cli
-loop watch examples/shell/cli --count 1 -o jsonl # waits for the due event
-loop keys examples/shell/
+kivy-time set examples/shell/cli +1s --value hello
+kivy-time get examples/shell/cli
+kivy-time watch examples/shell/cli --count 1 -o jsonl # waits for the due event
+kivy-time keys examples/shell/

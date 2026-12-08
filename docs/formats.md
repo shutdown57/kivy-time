@@ -67,7 +67,7 @@ These are lengths, not times: `+1d` as a time is a calendar day in `--tz`
 
 ## Generated keys
 
-`POST /v1/keys`, `LOOP.ADD` and `loop add` write under a key made from the
+`POST /v1/keys`, `KT.ADD` and `kivy-time add` write under a key made from the
 entry's time: prefix + the time in `[time] key_format`, in `[time] key_tz`.
 Any output format above works except `relative`. The key and the entry's time
 are the same instant.

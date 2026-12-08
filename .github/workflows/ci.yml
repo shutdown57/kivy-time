@@ -17,10 +17,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo clippy -p loop-core --all-targets --features failpoints -- -D warnings
-      - run: cargo clippy -p loop-core --all-targets --features io-uring,failpoints -- -D warnings
+      - run: cargo clippy -p kivy-time-core --all-targets --features failpoints -- -D warnings
+      - run: cargo clippy -p kivy-time-core --all-targets --features io-uring,failpoints -- -D warnings
       # The SDK and wire crates are fully documented (missing_docs).
-      - run: cargo doc --no-deps -p loop-client -p loop-proto
+      - run: cargo doc --no-deps -p kivy-time-client -p kivy-time-proto
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -40,16 +40,16 @@ jobs:
         env:
           STANDARDWEBHOOKS_PYTHON: ${{ runner.temp }}/sw/bin/python
       - run: cargo test --workspace --doc
-      - run: cargo test -p loop-core --features failpoints --test store_failpoints --test wal_warnings
+      - run: cargo test -p kivy-time-core --features failpoints --test store_failpoints --test wal_warnings
       # io_uring path (falls back to std I/O where the runner refuses io_uring).
-      - run: cargo test -p loop-core --features io-uring,failpoints --test uring --test crash --lib
+      - run: cargo test -p kivy-time-core --features io-uring,failpoints --test uring --test crash --lib
       # The Db-level suites again on the fjall engine.
-      - run: cargo test -p loop-core --test db --test subs --test scheduler --test backup
+      - run: cargo test -p kivy-time-core --test db --test subs --test scheduler --test backup
         env:
-          LOOP_TEST_ENGINE: fjall
-      - run: cargo test -p loop-cli --test e2e_cli
+          KIVY_TIME_TEST_ENGINE: fjall
+      - run: cargo test -p kivy-time-cli --test e2e_cli
         env:
-          LOOP_TEST_ENGINE: fjall
+          KIVY_TIME_TEST_ENGINE: fjall
 
   hygiene:
     runs-on: ubuntu-24.04
@@ -68,7 +68,7 @@ jobs:
       - name: semver-checks
         run: |
           tag=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null) || { echo "no release yet"; exit 0; }
-          cargo semver-checks -p loop-core -p loop-client --baseline-rev "$tag"
+          cargo semver-checks -p kivy-time-core -p kivy-time-client --baseline-rev "$tag"
 
   coverage:
     runs-on: ubuntu-24.04
@@ -97,7 +97,7 @@ jobs:
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get install -y musl-tools
-      - run: cargo test --workspace --target x86_64-unknown-linux-musl --features loop-cli/mimalloc
+      - run: cargo test --workspace --target x86_64-unknown-linux-musl --features kivy-time-cli/mimalloc
 
   clients:
     # redis-py, ioredis, go-redis v9, Jedis and redis-rs against the RESP
@@ -107,8 +107,8 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release -p loop-cli
-      - run: tests/clients/run.sh target/release/loop
+      - run: cargo build --release -p kivy-time-cli
+      - run: tests/clients/run.sh target/release/kivy-time
 
   lazyfs:
     # Power loss: LazyFS (FUSE, in a container) drops every unsynced byte
@@ -118,8 +118,8 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release -p loop-cli
-      - run: tests/chaos/lazyfs.sh target/release/loop
+      - run: cargo build --release -p kivy-time-cli
+      - run: tests/chaos/lazyfs.sh target/release/kivy-time
 
   examples:
     runs-on: ubuntu-24.04

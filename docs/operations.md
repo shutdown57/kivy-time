@@ -8,19 +8,19 @@ Prometheus metrics, in the text format:
 - **`/v1/admin/metrics`.** The same metrics, behind the `admin` scope.
 - **When off.** With `[metrics] enabled = false`, both answer 404.
 - **Sampling.** Shard gauges are read at each scrape, so they are as fresh as the scrape.
-- **Naming.** Names use the `loop_` prefix and base units (seconds, bytes); counters end in `_total`. Labels never contain key names.
+- **Naming.** Names use the `kivy_time_` prefix and base units (seconds, bytes); counters end in `_total`. Labels never contain key names.
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `loop_build_info` | gauge | `version` | Build information; the value is always 1. |
-| `loop_start_time_seconds` | gauge | | Process start time in seconds since the Unix epoch. |
-| `loop_deliveries_total` | counter | `kind`, `target`, `outcome` | Webhook and hook delivery attempts by outcome (ok, failed, dead = sent to the DLQ, gone = 410). |
-| `loop_shard_rev` | gauge | `shard` | The shard's revision: one per changing op, so its rate is the write rate. |
-| `loop_shard_durable_rev` | gauge | `shard` | The shard's highest revision on stable storage; rev minus this is the flush lag. |
-| `loop_keys` | gauge | `shard` | Keys in the shard. |
-| `loop_entries` | gauge | `shard` | Entries in the shard. |
-| `loop_pending_entries` | gauge | `shard` | Pending (not yet fired) entries in the shard. |
-| `loop_events_retained` | gauge | `shard` | Events retained in the shard's log (for replay and subscriptions). |
+| `kivy_time_build_info` | gauge | `version` | Build information; the value is always 1. |
+| `kivy_time_start_time_seconds` | gauge | | Process start time in seconds since the Unix epoch. |
+| `kivy_time_deliveries_total` | counter | `kind`, `target`, `outcome` | Webhook and hook delivery attempts by outcome (ok, failed, dead = sent to the DLQ, gone = 410). |
+| `kivy_time_shard_rev` | gauge | `shard` | The shard's revision: one per changing op, so its rate is the write rate. |
+| `kivy_time_shard_durable_rev` | gauge | `shard` | The shard's highest revision on stable storage; rev minus this is the flush lag. |
+| `kivy_time_keys` | gauge | `shard` | Keys in the shard. |
+| `kivy_time_entries` | gauge | `shard` | Entries in the shard. |
+| `kivy_time_pending_entries` | gauge | `shard` | Pending (not yet fired) entries in the shard. |
+| `kivy_time_events_retained` | gauge | `shard` | Events retained in the shard's log (for replay and subscriptions). |
 
 ### Alerts
 
@@ -29,28 +29,28 @@ to your load.
 
 ```yaml
 groups:
-  - name: loop
+  - name: kivy-time
     rules:
       - alert: LoopDown
-        expr: up{job="loop"} == 0
+        expr: up{job="kivy-time"} == 0
         for: 1m
       # A shard writes but never syncs: its fsync failed and it stopped.
       - alert: LoopShardNotSyncing
-        expr: rate(loop_shard_rev[5m]) > 0 and rate(loop_shard_durable_rev[5m]) == 0
+        expr: rate(kivy_time_shard_rev[5m]) > 0 and rate(kivy_time_shard_durable_rev[5m]) == 0
         for: 2m
       # The disk is behind; `async` writes are near the stall limits.
       - alert: LoopFlushLag
-        expr: max by (shard) (loop_shard_rev - loop_shard_durable_rev) > 100000
+        expr: max by (shard) (kivy_time_shard_rev - kivy_time_shard_durable_rev) > 100000
         for: 5m
       # Pending entries keep growing: fires don't keep up, or keys are never cleaned up.
       - alert: LoopPendingGrowing
-        expr: delta(sum(loop_pending_entries)[1h:5m]) > 1e6
+        expr: delta(sum(kivy_time_pending_entries)[1h:5m]) > 1e6
       # Retained events pile up: usually a durable subscription nobody acks.
       - alert: LoopEventsRetained
-        expr: sum(loop_events_retained) > 5e6
+        expr: sum(kivy_time_events_retained) > 5e6
         for: 15m
       - alert: LoopDeadDeliveries
-        expr: increase(loop_deliveries_total{outcome="dead"}[15m]) > 0
+        expr: increase(kivy_time_deliveries_total{outcome="dead"}[15m]) > 0
 ```
 
 The process itself: watch RSS against `limits.memory_budget_bytes`
@@ -73,8 +73,8 @@ Configured in `[log]` (see [config.md](config.md)). `RUST_LOG` overrides `log.le
 - **`text` format** is colored only on a terminal, and never when `NO_COLOR` is set.
 - **`json` format** writes one object per line: `timestamp` (RFC 3339, nanoseconds), `level`, `target`, `message`, the event's fields, and the current `span`.
 - **Panics** are logged at `error` with target `panic` before the default panic message.
-- **Access log:** off unless `log.access_log = true`. Target `loop::access`, at `info`: one line per HTTP request (method, path, status, µs, token name, request id) and per Unix-socket request (op, peer uid, µs).
-- **Slow requests:** target `loop::slow`, at `warn`, for requests that take at least `log.slow_op_ms` (100 ms; `0` = off). Watch streams are not counted.
+- **Access log:** off unless `log.access_log = true`. Target `kivy_time::access`, at `info`: one line per HTTP request (method, path, status, µs, token name, request id) and per Unix-socket request (op, peer uid, µs).
+- **Slow requests:** target `kivy_time::slow`, at `warn`, for requests that take at least `log.slow_op_ms` (100 ms; `0` = off). Watch streams are not counted.
 - **WAL warnings,** each at most once every 10 s per shard:
   - `writes stalled: durability.max_unflushed_bytes / max_unflushed_age_ms reached (the disk is behind)`
   - `slow WAL fdatasync (the disk is slow or busy)`: one fsync took 500 ms or more.
@@ -82,15 +82,15 @@ Configured in `[log]` (see [config.md](config.md)). `RUST_LOG` overrides `log.le
 
 ## Backups
 
-`loop admin backup DIR` writes a consistent cut of every shard while the server runs. The directory must be new, and the server writes it, so its user needs write access to the parent. A daily routine:
+`kivy-time admin backup DIR` writes a consistent cut of every shard while the server runs. The directory must be new, and the server writes it, so its user needs write access to the parent. A daily routine:
 
 ```sh
-d=/var/lib/loop/backup-$(date +%F)          # the system unit can write under its state directory
-loop admin backup "$d" && mv "$d" /srv/backups/loop/
-find /srv/backups/loop -maxdepth 1 -name 'backup-*' -mtime +14 -exec rm -r {} +
+d=/var/lib/kivy-time/backup-$(date +%F)          # the system unit can write under its state directory
+kivy-time admin backup "$d" && mv "$d" /srv/backups/kivy-time/
+find /srv/backups/kivy-time -maxdepth 1 -name 'backup-*' -mtime +14 -exec rm -r {} +
 ```
 
-- **Check backups** by restoring them: `loop admin restore DIR --data-dir /tmp/check` verifies every file and the content checksum, then `loop admin verify --data-dir /tmp/check`.
+- **Check backups** by restoring them: `kivy-time admin restore DIR --data-dir /tmp/check` verifies every file and the content checksum, then `kivy-time admin verify --data-dir /tmp/check`.
 - **Restore** and engine or shard-count changes are in [upgrade.md](upgrade.md).
 - **Filesystem snapshots** of a running server are not consistent across shards. Use `admin backup`, or stop the server first.
 
@@ -104,29 +104,29 @@ find /srv/backups/loop -maxdepth 1 -name 'backup-*' -mtime +14 -exec rm -r {} +
 | CPU | Shard writers, frontends | One writer thread per shard. On the benchmark machine, `async` writes scale to about 4 shards on tmpfs (1.96M ops/s), then flatten. |
 | Disk speed | `group` / `sync` writes, `async` stalls | Each shard's flusher fsyncs its own WAL. `async` throughput on a SATA SSD was capped at 0.44M ops/s by the 100 ms unflushed-age limit ([tuning.md](tuning.md)). |
 
-Set `limits.memory_budget_bytes` below the memory you can give loop, so it refuses new data before the OOM killer acts.
+Set `limits.memory_budget_bytes` below the memory you can give kivy-time, so it refuses new data before the OOM killer acts.
 
 ## systemd
 
-`packaging/systemd/loop.service` (system) and `loop-user.service` (user):
+`packaging/systemd/kivy-time.service` (system) and `kivy-time-user.service` (user):
 
-- `Type=notify`: loop sends `READY=1` once every shard has recovered and the listeners are up. `systemctl start` returns then.
-- Data in `StateDirectory` (`/var/lib/loop`, or `~/.local/state/loop` for the user unit), the socket in `RuntimeDirectory` (`/run/loop/loop.sock`). loop finds both from systemd's environment, with no config needed.
+- `Type=notify`: kivy-time sends `READY=1` once every shard has recovered and the listeners are up. `systemctl start` returns then.
+- Data in `StateDirectory` (`/var/lib/kivy-time`, or `~/.local/state/kivy-time` for the user unit), the socket in `RuntimeDirectory` (`/run/kivy-time/kivy-time.sock`). kivy-time finds both from systemd's environment, with no config needed.
 - `systemctl reload` sends SIGHUP (log filter, tokens). `stop` sends SIGTERM: in-flight writes finish and are flushed.
 - The system unit runs as a `DynamicUser` with an empty capability set and a `@system-service` syscall filter.
-  - `systemd-analyze security loop.service` scores it **1.1 (OK)**. What remains is inherent: it opens network sockets.
+  - `systemd-analyze security kivy-time.service` scores it **1.1 (OK)**. What remains is inherent: it opens network sockets.
   - Hooks run under the same sandbox.
-- **io_uring:** the syscall filter blocks it. With `storage.io_uring = true`, uncomment the `io_uring_*` line, or loop falls back to std I/O with a warning.
+- **io_uring:** the syscall filter blocks it. With `storage.io_uring = true`, uncomment the `io_uring_*` line, or kivy-time falls back to std I/O with a warning.
 - **Checked:** the user unit under `systemctl --user`, with a write, `restart`, then a read of the same data.
-- **No `loop.socket`:** socket activation would need inherited file descriptors, which means `unsafe`, banned in this codebase. A restart briefly refuses connections; the clients' retry and `Resume` cover that.
+- **No `kivy-time.socket`:** socket activation would need inherited file descriptors, which means `unsafe`, banned in this codebase. A restart briefly refuses connections; the clients' retry and `Resume` cover that.
 
 ## Docker
 
 `Dockerfile`: a static musl build with mimalloc, on `distroless/static`, running as non-root.
 
-- **Paths:** data and the socket are in the `/data` volume. `/etc/loop/loop.toml` is read if you mount one.
-- **HTTP:** to publish it, listen on `0.0.0.0` inside the container. loop refuses a non-loopback listener without `[[auth.tokens]]`; see `packaging/compose/loop.toml.example`.
-- **Health check:** `HEALTHCHECK` runs `/loop health` over the socket.
-- **io_uring:** Docker's default seccomp profile blocks it, so with `storage.io_uring = true` loop logs a warning and uses std I/O. Allowing it needs a custom seccomp profile.
-- **Monitoring:** `packaging/compose/` runs loop with Prometheus (scraping `/metrics`) and Grafana, with a provisioned "loop" dashboard: writes per second, flush lag and pending entries per shard, and deliveries by outcome.
+- **Paths:** data and the socket are in the `/data` volume. `/etc/kivy-time/kivy-time.toml` is read if you mount one.
+- **HTTP:** to publish it, listen on `0.0.0.0` inside the container. kivy-time refuses a non-loopback listener without `[[auth.tokens]]`; see `packaging/compose/kivy-time.toml.example`.
+- **Health check:** `HEALTHCHECK` runs `/kivy-time health` over the socket.
+- **io_uring:** Docker's default seccomp profile blocks it, so with `storage.io_uring = true` kivy-time logs a warning and uses std I/O. Allowing it needs a custom seccomp profile.
+- **Monitoring:** `packaging/compose/` runs kivy-time with Prometheus (scraping `/metrics`) and Grafana, with a provisioned "kivy-time" dashboard: writes per second, flush lag and pending entries per shard, and deliveries by outcome.
 - **Images:** `.github/workflows/docker.yml` builds amd64 and arm64 on native runners, checks the health check, and publishes a multi-arch tag on ghcr.io for each release.

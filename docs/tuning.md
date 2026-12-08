@@ -38,7 +38,7 @@ late by an fsync. This hasn't been measured on ext4 or xfs yet; if fire
 lateness matters, check your filesystem with the scheduler benchmark
 ([benchmarks.md](benchmarks.md), P7) under write load.
 
-loop sets NOCOW on the WAL directory on btrfs ([durability.md](durability.md#btrfs)).
+kivy-time sets NOCOW on the WAL directory on btrfs ([durability.md](durability.md#btrfs)).
 Only tmpfs, and btrfs on a SATA SSD, have been benchmarked.
 
 ## Write throughput

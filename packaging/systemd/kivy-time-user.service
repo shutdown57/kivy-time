@@ -1,0 +1,31 @@
+# ~/.config/systemd/user/kivy-time.service (or /usr/lib/systemd/user/kivy-time.service)
+# Data: ~/.local/state/kivy-time (StateDirectory). Socket: $XDG_RUNTIME_DIR/kivy-time/kivy-time.sock.
+#   systemctl --user enable --now kivy-time
+[Unit]
+Description=kivy-time time-keyed store and scheduler (user)
+Documentation=https://github.com/shutdown57/kivy-time/tree/main/docs
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/kivy-time serve
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=1s
+TimeoutStopSec=60s
+LimitNOFILE=1048576
+StateDirectory=kivy-time
+StateDirectoryMode=0700
+RuntimeDirectory=kivy-time
+UMask=0077
+
+# What a user manager can enforce without privileges.
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=default.target

@@ -1,10 +1,10 @@
 // Redis protocol from Node with a minimal RESP client (ioredis works the
-// same: `redis.call("LOOP.SUB.READ", "node-jobs", "BLOCK", 5000)`).
+// same: `redis.call("KT.SUB.READ", "node-jobs", "BLOCK", 5000)`).
 //
-//   LOOP_RESP=127.0.0.1:6380 LOOP_TOKEN=... node resp.mjs
+//   KIVY_TIME_RESP=127.0.0.1:6380 KIVY_TIME_TOKEN=... node resp.mjs
 import net from "node:net";
 
-const [host, port] = (process.env.LOOP_RESP ?? "127.0.0.1:6380").split(":");
+const [host, port] = (process.env.KIVY_TIME_RESP ?? "127.0.0.1:6380").split(":");
 const sock = net.connect(Number(port), host);
 let buf = Buffer.alloc(0);
 const waiting = [];
@@ -60,13 +60,13 @@ function cmd(...args) {
 // RESP2 maps are flat [k1, v1, k2, v2, ...] arrays.
 const map = (flat) => Object.fromEntries(flat.flatMap((v, i) => (i % 2 ? [] : [[v, flat[i + 1]]])));
 
-if (process.env.LOOP_TOKEN) await cmd("AUTH", process.env.LOOP_TOKEN);
-await cmd("LOOP.SUB.DEL", "node-jobs").catch(() => {});
-await cmd("LOOP.SUB.CREATE", "node-jobs", "FILTER", "examples/resp/node/*");
-console.log("set:", map(await cmd("LOOP.SET", "examples/resp/node/job", "+200ms", "VALUE", "hello", "FIRE")));
-const { items } = map(await cmd("LOOP.SUB.READ", "node-jobs", "CONSUMER", "c1", "COUNT", 1, "BLOCK", 5000));
+if (process.env.KIVY_TIME_TOKEN) await cmd("AUTH", process.env.KIVY_TIME_TOKEN);
+await cmd("KT.SUB.DEL", "node-jobs").catch(() => {});
+await cmd("KT.SUB.CREATE", "node-jobs", "FILTER", "examples/resp/node/*");
+console.log("set:", map(await cmd("KT.SET", "examples/resp/node/job", "+200ms", "VALUE", "hello", "FIRE")));
+const { items } = map(await cmd("KT.SUB.READ", "node-jobs", "CONSUMER", "c1", "COUNT", 1, "BLOCK", 5000));
 if (!items?.length) throw new Error("no event within 5 s");
 const ev = map(items[0]);
 console.log("due:", ev.key, ev.value, "id", ev.id);
-console.log("acked:", await cmd("LOOP.ACK", "node-jobs", ev.id));
+console.log("acked:", await cmd("KT.ACK", "node-jobs", ev.id));
 sock.end();

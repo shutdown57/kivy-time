@@ -1,0 +1,15 @@
+# Inside the container: listen on all interfaces (published on 127.0.0.1 by
+# compose). A non-loopback listen needs at least one token.
+[http]
+listen = "0.0.0.0:7170"
+# Metrics hold no key names; Prometheus scrapes them without a token.
+metrics_public = true
+
+[resp]
+listen = "0.0.0.0:6380"
+
+# Paste the output of `kivy-time token create --name admin --scopes admin` here:
+# [[auth.tokens]]
+# name = "admin"
+# sha256 = "..."
+# scopes = ["admin"]

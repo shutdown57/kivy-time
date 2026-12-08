@@ -1,16 +1,16 @@
-# loop + Prometheus + Grafana.
-#   loop token create --name admin --scopes admin    # keep the token
-#   cp loop.toml.example loop.toml                   # paste the [[auth.tokens]] lines into it
+# kivy-time + Prometheus + Grafana.
+#   kivy-time token create --name admin --scopes admin    # keep the token
+#   cp kivy-time.toml.example kivy-time.toml                   # paste the [[auth.tokens]] lines into it
 #   docker compose up -d
-# Then: HTTP API on 127.0.0.1:7170, Prometheus :9090, Grafana :3000 (dashboard "loop").
+# Then: HTTP API on 127.0.0.1:7170, Prometheus :9090, Grafana :3000 (dashboard "kivy-time").
 services:
-  loop:
+  kivy-time:
     build: ../..
-    image: loop
-    command: ["serve", "-c", "/etc/loop/loop.toml"]
+    image: kivy-time
+    command: ["serve", "-c", "/etc/kivy-time/kivy-time.toml"]
     volumes:
-      - loop-data:/data
-      - ./loop.toml:/etc/loop/loop.toml:ro
+      - kivy-time-data:/data
+      - ./kivy-time.toml:/etc/kivy-time/kivy-time.toml:ro
     ports:
       - "127.0.0.1:7170:7170"
       - "127.0.0.1:6380:6380"
@@ -37,4 +37,4 @@ services:
     restart: unless-stopped
 
 volumes:
-  loop-data:
+  kivy-time-data:

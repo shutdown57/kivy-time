@@ -5,29 +5,29 @@
 #   - the failure is an error to the client, not a hang or a crash loop
 #   - after growing the filesystem and restarting, every acknowledged
 #     write is there, and new writes work
-# Usage: tests/chaos/enospc.sh [path/to/loop]  (default: target/release/loop)
+# Usage: tests/chaos/enospc.sh [path/to/kivy-time]  (default: target/release/kivy-time)
 set -euo pipefail
-LOOP=$(realpath "${1:-target/release/loop}")
+KT=$(realpath "${1:-target/release/kivy-time}")
 if [[ -z "${IN_NS:-}" ]]; then
-  exec unshare -rm env IN_NS=1 bash "$0" "$LOOP"
+  exec unshare -rm env IN_NS=1 bash "$0" "$KT"
 fi
 T=$(mktemp -d)
 mount -t tmpfs -o size=48m tmpfs "$T"
-export LOOP_SOCKET=$T/s.sock
+export KIVY_TIME_SOCKET=$T/s.sock
 serve() {
-  "$LOOP" serve --set "server.data_dir=\"$T/data\"" --set "unix.path=\"$T/s.sock\"" \
+  "$KT" serve --set "server.data_dir=\"$T/data\"" --set "unix.path=\"$T/s.sock\"" \
     --set 'http.listen=""' --set storage.shards=2 --set storage.wal_segment_bytes=1048576 \
     > "$T/server.log" 2>&1 &
   SERVER=$!
-  for _ in $(seq 100); do "$LOOP" health > /dev/null 2>&1 && return; sleep 0.1; done
+  for _ in $(seq 100); do "$KT" health > /dev/null 2>&1 && return; sleep 0.1; done
   echo "server did not start"; cat "$T/server.log"; exit 1
 }
 serve
-head -c 300000 /dev/urandom > "$T/../big.bin" 2>/dev/null || head -c 300000 /dev/urandom > "${TMPDIR:-/tmp}/loop-enospc-big.bin"
-BIG=$([[ -f "$T/../big.bin" ]] && echo "$T/../big.bin" || echo "${TMPDIR:-/tmp}/loop-enospc-big.bin")
+head -c 300000 /dev/urandom > "$T/../big.bin" 2>/dev/null || head -c 300000 /dev/urandom > "${TMPDIR:-/tmp}/kivy-time-enospc-big.bin"
+BIG=$([[ -f "$T/../big.bin" ]] && echo "$T/../big.bin" || echo "${TMPDIR:-/tmp}/kivy-time-enospc-big.bin")
 acked=() failed=0 first_err=""
 for i in $(seq 1 400); do
-  if out=$(timeout 10 "$LOOP" set "fill/$i" +1h --bytes "@$BIG" -o json 2>&1); then
+  if out=$(timeout 10 "$KT" set "fill/$i" +1h --bytes "@$BIG" -o json 2>&1); then
     acked+=("$i")
   else
     failed=$((failed + 1)); first_err=${first_err:-$out}
@@ -48,14 +48,14 @@ kill -9 $SERVER 2>/dev/null || true; wait $SERVER 2>/dev/null || true
 BIGGER=$(mktemp -d)
 mount -t tmpfs -o size=256m tmpfs "$BIGGER"
 cp -a "$T/data" "$BIGGER/data"
-umount "$T"; rmdir "$T"; T=$BIGGER; export LOOP_SOCKET=$T/s.sock
+umount "$T"; rmdir "$T"; T=$BIGGER; export KIVY_TIME_SOCKET=$T/s.sock
 serve
 missing=0
 for i in "${acked[@]}"; do
-  "$LOOP" exists "fill/$i" > /dev/null || { missing=$((missing + 1)); echo "missing fill/$i"; }
+  "$KT" exists "fill/$i" > /dev/null || { missing=$((missing + 1)); echo "missing fill/$i"; }
 done
-"$LOOP" set after/enospc +1h --value ok > /dev/null
-"$LOOP" get after/enospc > /dev/null
+"$KT" set after/enospc +1h --value ok > /dev/null
+"$KT" get after/enospc > /dev/null
 kill $SERVER; wait $SERVER 2>/dev/null || true
 umount "$T"; rmdir "$T"; rm -f -- "$BIG"
 if [[ $missing -ne 0 ]]; then echo "FAIL: $missing acknowledged writes missing"; exit 1; fi

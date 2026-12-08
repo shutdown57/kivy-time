@@ -1,7 +1,7 @@
 //! JSON from HTTP clients and import files: typed values and export lines.
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use loop_server::json::{import_line, parse_value};
+use kivy_time_server::json::{import_line, parse_value};
 
 fuzz_target!(|data: &[u8]| {
     let Ok(j) = serde_json::from_slice::<serde_json::Value>(data) else {

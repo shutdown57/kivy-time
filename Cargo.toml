@@ -8,7 +8,7 @@ edition = "2024"
 rust-version = "1.90"
 license = "MIT OR Apache-2.0"
 publish = false
-repository = "https://github.com/shutdown57/kv-time"
+repository = "https://github.com/shutdown57/kivy-time"
 
 [workspace.dependencies]
 stateright = { version = "0.31", default-features = false }
@@ -19,10 +19,10 @@ fjall = { version = "3.1", default-features = false, features = ["lz4"] }
 jiff = { version = "1.1", features = ["tzdb-bundle-always"] }
 thiserror = "2"
 proptest = "1.12"
-loop-core = { path = "crates/loop-core" }
-loop-server = { path = "crates/loop-server" }
-loop-proto = { path = "crates/loop-proto" }
-loop-client = { path = "crates/loop-client" }
+kivy-time-core = { path = "crates/kivy-time-core" }
+kivy-time-server = { path = "crates/kivy-time-server" }
+kivy-time-proto = { path = "crates/kivy-time-proto" }
+kivy-time-client = { path = "crates/kivy-time-client" }
 anyhow = "1"
 clap = { version = "4.6", features = ["derive", "env"] }
 clap_complete = { version = "4.6.12", features = ["unstable-dynamic"] }

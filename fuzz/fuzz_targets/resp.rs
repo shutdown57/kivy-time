@@ -2,7 +2,7 @@
 //! it was given, and respects its limits.
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use loop_server::resp::parser::{Limits, parse};
+use kivy_time_server::resp::parser::{Limits, parse};
 
 fuzz_target!(|data: &[u8]| {
     let l = Limits {

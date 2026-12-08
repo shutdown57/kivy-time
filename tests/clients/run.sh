@@ -3,23 +3,23 @@
 # official container image (Docker, --network host): redis-py, ioredis,
 # go-redis v9, Jedis, redis-rs. Each connects with its default handshake
 # (HELLO 3 + CLIENT SETINFO where the library sends them), writes with
-# LOOP.SET and reads back with GET.
-#   tests/clients/run.sh [path/to/loop] [client...]
+# KT.SET and reads back with GET.
+#   tests/clients/run.sh [path/to/kivy-time] [client...]
 set -euo pipefail
-LOOP=$(realpath "${1:-$(dirname "$0")/../../target/release/loop}"); shift || true
+KT=$(realpath "${1:-$(dirname "$0")/../../target/release/kivy-time}"); shift || true
 cd "$(dirname "$0")"
 CLIENTS=("${@:-redis-py ioredis go-redis jedis redis-rs}")
 read -ra CLIENTS <<< "${CLIENTS[*]}"
 T=$(mktemp -d)
 PORT=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
-"$LOOP" serve --set "server.data_dir=\"$T/data\"" --set "unix.path=\"$T/s.sock\"" \
+"$KT" serve --set "server.data_dir=\"$T/data\"" --set "unix.path=\"$T/s.sock\"" \
   --set 'http.listen=""' --set "resp.listen=\"127.0.0.1:$PORT\"" \
   --set storage.shards=2 --set storage.wal_segment_bytes=1048576 > "$T/log" 2>&1 &
 SERVER=$!
 trap 'kill $SERVER 2>/dev/null; wait $SERVER 2>/dev/null; rm -rf "$T"' EXIT
-for _ in $(seq 100); do grep -q 'loop is ready' "$T/log" && break; sleep 0.1; done
-export LOOP_RESP=127.0.0.1:$PORT
-d=(docker run --rm --network host -e LOOP_RESP -v "$PWD:/c:ro" -w /c)
+for _ in $(seq 100); do grep -q 'kivy-time is ready' "$T/log" && break; sleep 0.1; done
+export KIVY_TIME_RESP=127.0.0.1:$PORT
+d=(docker run --rm --network host -e KIVY_TIME_RESP -v "$PWD:/c:ro" -w /c)
 failed=0
 for c in "${CLIENTS[@]}"; do
   case $c in

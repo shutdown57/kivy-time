@@ -1,13 +1,13 @@
 # Webhooks and hooks
 
-Both deliver due events to something outside `loop`. Each webhook endpoint and each hook is a durable subscription: `webhook/<name>` or `hook/<name>` (docs/events.md). So delivery:
+Both deliver due events to something outside `kivy-time`. Each webhook endpoint and each hook is a durable subscription: `webhook/<name>` or `hook/<name>` (docs/events.md). So delivery:
 
 - is at least once;
 - only sends events whose write is durable;
 - survives restarts (but an event in flight is delivered again after a restart, and its attempt count starts over at 1);
 - retries on a schedule, and moves an event to the DLQ after the last attempt.
 
-Inspect and manage these subscriptions like any other: `loop subs info webhook/billing`, `GET /v1/subs/webhook%2Fbilling/dlq`, DLQ replay.
+Inspect and manage these subscriptions like any other: `kivy-time subs info webhook/billing`, `GET /v1/subs/webhook%2Fbilling/dlq`, DLQ replay.
 
 They are configured in the config file (docs/config.md), and changes need a restart:
 
@@ -20,7 +20,7 @@ They are configured in the config file (docs/config.md), and changes need a rest
 ```toml
 [[webhooks.endpoints]]
 name = "billing"
-url = "https://billing.example.com/loop"
+url = "https://billing.example.com/kivy-time"
 filter = "invoices/*"
 secrets = ["whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"]
 ```
@@ -32,7 +32,7 @@ Make a secret with `echo "whsec_$(openssl rand -base64 32)"`.
 Each event is one `POST` with a JSON body. `data` is the event, as in `/v1/watch`:
 
 ```json
-{"type": "loop.due", "timestamp": "2026-12-10T15:00:00.012Z",
+{"type": "kivy-time.due", "timestamp": "2026-12-10T15:00:00.012Z",
  "data": {"id": "1-42-0", "key": "invoices/7", "time": "2026-12-10T15:00:00Z", "value": 7, "delivery_count": 1, ...}}
 ```
 
@@ -45,7 +45,7 @@ Headers follow [Standard Webhooks](https://github.com/standard-webhooks/standard
 | `webhook-timestamp` | Unix seconds when this attempt was sent |
 | `webhook-signature` | `v1,<base64 HMAC-SHA256>` of `{id}.{timestamp}.{body}`, one per secret, space-separated |
 | `traceparent` | A new W3C trace context per attempt |
-| `user-agent` | `loop/<version>` |
+| `user-agent` | `kivy-time/<version>` |
 
 **Rotating a secret:**
 
@@ -80,7 +80,7 @@ import { Webhook } from "standardwebhooks";
 
 const wh = new Webhook("whsec_...");
 
-app.post("/loop", express.raw({ type: "application/json" }), (req, res) => {
+app.post("/kivy-time", express.raw({ type: "application/json" }), (req, res) => {
   try {
     const event = wh.verify(req.body, req.headers);
     // ... event.data ...
@@ -108,7 +108,7 @@ Runnable receivers: [examples/python/webhook_receiver.py](../examples/python/web
 - **Stuck attempts:** an event whose attempt never settles (the process is busy, a request hangs) is delivered again after `2 × timeout_ms + 60 s`.
 
 - **Retry schedule:** by default 8 attempts: immediately, then after 5s, 5m, 30m, 2h, 5h, 10h and 10h.
-- **After the last attempt:** the event goes to the DLQ, and `loop` logs an `error` and counts `loop_deliveries_total{outcome="dead"}`.
+- **After the last attempt:** the event goes to the DLQ, and `kivy-time` logs an `error` and counts `kivy_time_deliveries_total{outcome="dead"}`.
 - **Limits:** response bodies are read up to `max_response_bytes`. Requests are limited per receiving host (`per_host_concurrency`) and per endpoint (`max_inflight`).
 
 ### SSRF protection
@@ -128,7 +128,7 @@ Unless `allow_private = true`, endpoints may not reach these addresses:
 
 How it is enforced:
 
-- **IP-literal URLs** are refused when `loop` starts.
+- **IP-literal URLs** are refused when `kivy-time` starts.
 - **Host names** are checked each time they are resolved, and the connection goes to exactly the checked addresses, so a DNS answer that changes afterwards (rebinding) can't redirect it. If any of a name's addresses is blocked, the name is refused.
 - **Proxies** from the environment are ignored.
 - **Redirects** are not followed.
@@ -153,12 +153,12 @@ Each event runs the command once.
 
   | Variable | |
   |---|---|
-  | `LOOP_HOOK` | The hook's name |
-  | `LOOP_KEY` | The event's key |
-  | `LOOP_EVENT_ID` | The event id (the same on retries) |
-  | `LOOP_TIME` | The due time, RFC 3339 UTC |
-  | `LOOP_TIME_NS` | The due time, nanoseconds since the epoch |
-  | `LOOP_DELIVERY_COUNT` | The attempt number, starting at 1 |
+  | `KIVY_TIME_HOOK` | The hook's name |
+  | `KIVY_TIME_KEY` | The event's key |
+  | `KIVY_TIME_EVENT_ID` | The event id (the same on retries) |
+  | `KIVY_TIME_TIME` | The due time, RFC 3339 UTC |
+  | `KIVY_TIME_TIME_NS` | The due time, nanoseconds since the epoch |
+  | `KIVY_TIME_DELIVERY_COUNT` | The attempt number, starting at 1 |
 
 - **stdout** is discarded. The end of **stderr** goes into the warning logged for a failed run.
 - **Success:** exit status 0 acks the event.
@@ -169,7 +169,7 @@ Each event runs the command once.
 **systemd:** `MemoryDenyWriteExecute=yes` stops JIT runtimes (Node, Java, LuaJIT, PyPy) from running as hooks. Turn it off in a drop-in when a hook needs one:
 
 ```ini
-# /etc/systemd/system/loop.service.d/hooks.conf
+# /etc/systemd/system/kivy-time.service.d/hooks.conf
 [Service]
 MemoryDenyWriteExecute=no
 ```

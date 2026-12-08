@@ -9,7 +9,7 @@ in parallel.
 `storage.shards` is fixed when the data directory is created and saved in
 `MANIFEST`. `0` (the default) means the CPU count for a new directory, and
 whatever the directory already has otherwise. Starting with a different
-non-zero count is refused; change it with `loop admin reshard`.
+non-zero count is refused; change it with `kivy-time admin reshard`.
 
 ## Routing
 
@@ -53,7 +53,7 @@ every shard's current snapshot and merge the results:
 ## Resharding
 
 ```sh
-loop admin reshard --shards 16      # the server must be stopped
+kivy-time admin reshard --shards 16      # the server must be stopped
 ```
 
 - `--data-dir` defaults to `server.data_dir` from the config.

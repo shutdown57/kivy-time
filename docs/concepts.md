@@ -1,8 +1,8 @@
 # Concepts
 
-loop is a temporal key/value store. Each key holds one or more entries, and
+kivy-time is a temporal key/value store. Each key holds one or more entries, and
 each entry has a time and a typed value. When an entry's time comes, it
-fires: loop emits an event that watchers, durable subscriptions, webhooks
+fires: kivy-time emits an event that watchers, durable subscriptions, webhooks
 and hook commands receive. This page explains the model. Terms are in
 [glossary.md](glossary.md).
 
@@ -19,7 +19,7 @@ and hook commands receive. This page explains the model. Terms are in
   it), `mod_rev` (the revision that last changed it) and `version` (how many
   times it changed).
 - **ETags.** `mod_rev` is the key's ETag in HTTP and its compare-and-set
-  value in `loop cas`.
+  value in `kivy-time cas`.
 
 ## Entries
 
@@ -115,7 +115,7 @@ key keeps the fired entry and adds a new pending one.
   are per shard, so they order changes within a shard, not across shards.
 - **Durable revision.** `durable_rev` is the highest revision on stable
   storage. `rev - durable_rev` is the flush lag
-  (`loop_shard_durable_rev`, [operations.md](operations.md)).
+  (`kivy_time_shard_durable_rev`, [operations.md](operations.md)).
 - **When a write replies.** Each write picks a durability mode: `async`
   replies after `write()`, while `group` and `sync` reply after an
   `fdatasync` covers it. The guarantees are in
@@ -132,7 +132,7 @@ subscription still needs them.
 | Way | Delivery | Survives disconnects | Use it for |
 |---|---|---|---|
 | **watch** (socket, SSE, WebSocket, RESP `SUBSCRIBE`) | best effort, in order per shard; a slow watcher gets `lagged` or is cut off | resumes from a cursor while the events are retained; `reset` if not | live views, tailing |
-| **durable subscription** (`loop subs`, `/v1/subs`, `LOOP.SUB.*`) | at least once; ack, nack, claim, dead-letter queue | yes; its state is stored with the shard | work queues, billing, anything that must not be missed |
+| **durable subscription** (`kivy-time subs`, `/v1/subs`, `KT.SUB.*`) | at least once; ack, nack, claim, dead-letter queue | yes; its state is stored with the shard | work queues, billing, anything that must not be missed |
 | **webhook** (`[[webhooks.endpoints]]`) | at least once, signed HTTP POST, retried, then DLQ | yes; runs on a durable subscription | other services |
 | **hook command** (`[[hooks]]`) | at least once; a local command per event, no shell | yes; runs on a durable subscription | local scripts |
 
@@ -145,7 +145,7 @@ Details: [events.md](events.md), [webhooks.md](webhooks.md).
 - **Transaction.** A transaction applies all its ops or none. It may hold
   conditions on `mod_rev` or on a value, and all its keys must be in one
   shard.
-- **Compare-and-set.** `loop cas` and HTTP `If-Match` are one-op
+- **Compare-and-set.** `kivy-time cas` and HTTP `If-Match` are one-op
   transactions.
 
 ## Engines

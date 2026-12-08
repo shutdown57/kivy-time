@@ -5,13 +5,13 @@ ci: lint test deny hygiene
 lint:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
-    cargo clippy -p loop-core --all-targets --features failpoints -- -D warnings
-    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p loop-client -p loop-proto
+    cargo clippy -p kivy-time-core --all-targets --features failpoints -- -D warnings
+    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p kivy-time-client -p kivy-time-proto
 
 test:
     cargo nextest run --workspace --no-tests=pass
     cargo test --workspace --doc
-    cargo test -p loop-core --features failpoints --test store_failpoints --test wal_warnings
+    cargo test -p kivy-time-core --features failpoints --test store_failpoints --test wal_warnings
 
 deny:
     cargo deny check

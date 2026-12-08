@@ -1,6 +1,6 @@
 # Security
 
-How loop defends each surface, mapped to the OWASP API Security Top 10
+How kivy-time defends each surface, mapped to the OWASP API Security Top 10
 (2023). Reporting a vulnerability: [SECURITY.md](../SECURITY.md).
 
 ## Trust boundaries
@@ -38,7 +38,7 @@ How loop defends each surface, mapped to the OWASP API Security Top 10
   - Response bodies are capped at 64 KiB, and connect and request timeouts apply.
 - **Browsers:** WebSocket and SSE check `Origin` against `allowed_origins`; CORS is off unless configured.
 - **Memory safety:**
-  - `unsafe` is denied workspace-wide. The one exception is io_uring submission (`loop-core/src/uring.rs`, feature `io-uring`).
+  - `unsafe` is denied workspace-wide. The one exception is io_uring submission (`kivy-time-core/src/uring.rs`, feature `io-uring`).
   - Its invariant is that a buffer stays borrowed until the kernel has finished with it. P16 found and fixed a hole in it: a failed or interrupted wait returned while the request could still be queued or in flight. Now an interrupted wait is retried, a request the kernel never took is dropped together with the ring, and an in-flight request whose wait fails aborts the process.
 - **Hostile bytes:** frames, handshakes, RESP, WAL records, snapshot records, cron expressions, time input and JSON input are fuzzed (`fuzz/`, nightly in CI).
   - The decoders return errors and never panic, and length prefixes are checked before allocating.
@@ -68,4 +68,4 @@ How loop defends each surface, mapped to the OWASP API Security Top 10
 
 - **TLS client certificates:** use a reverse proxy if you need mTLS.
 - **Encryption at rest:** use filesystem or disk encryption.
-- **Audit log:** with `[log] access_log = true`, each HTTP request (RESP `LOOP.*` commands included) is logged at `info` with target `loop::access`: method, path (never the query, which may hold a ticket), status, duration, token name (never the token), request id and trace id. Socket requests are logged with the op name and the peer's uid. There is no separate tamper-evident audit trail.
+- **Audit log:** with `[log] access_log = true`, each HTTP request (RESP `KT.*` commands included) is logged at `info` with target `kivy_time::access`: method, path (never the query, which may hold a ticket), status, duration, token name (never the token), request id and trace id. Socket requests are logged with the op name and the peer's uid. There is no separate tamper-evident audit trail.

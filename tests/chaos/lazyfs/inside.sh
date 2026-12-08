@@ -4,7 +4,7 @@
 #   group: every acknowledged write is there
 #   async: recovery is clean and holds a contiguous prefix of the writes
 set -euo pipefail
-LOOP=/loop; RUNS=${LAZYFS_RUNS:-5}
+KT=/kivy-time; RUNS=${LAZYFS_RUNS:-5}
 M=/tmp/lfs.mnt R=/tmp/lfs.root
 mkdir -p $M $R
 cd /opt/lazyfs/lazyfs
@@ -24,13 +24,13 @@ echo "lazyfs::clear-cache" > /tmp/faults.fifo; sleep 0.3
 rm -f $M/synced $M/unsynced
 echo "self-check ok: clear-cache drops unsynced data and keeps fsynced data"
 
-export LOOP_SOCKET=/tmp/s.sock
+export KIVY_TIME_SOCKET=/tmp/s.sock
 serve() { # data dir, extra --set args...
   local d=$1; shift
-  $LOOP serve --set "server.data_dir=\"$d\"" --set 'unix.path="/tmp/s.sock"' --set 'http.listen=""' \
+  $KT serve --set "server.data_dir=\"$d\"" --set 'unix.path="/tmp/s.sock"' --set 'http.listen=""' \
     --set storage.shards=2 --set storage.wal_segment_bytes=1048576 "$@" > /tmp/server.log 2>&1 &
   SERVER=$!
-  for _ in $(seq 200); do $LOOP health > /dev/null 2>&1 && return; kill -0 $SERVER 2>/dev/null || break; sleep 0.05; done
+  for _ in $(seq 200); do $KT health > /dev/null 2>&1 && return; kill -0 $SERVER 2>/dev/null || break; sleep 0.05; done
   echo "server did not start"; tail -5 /tmp/server.log; exit 1
 }
 fail=0
@@ -46,13 +46,13 @@ for case in "memory group" "memory async" "vlog group" "vlog async" "fjall group
     end=$((SECONDS + 1 + RANDOM % 3))
     while (( SECONDS < end )); do
       i=$((acked + 1))
-      $LOOP set "k/$(printf %06d $i)" +1h --value "$value-$i" > /dev/null 2>&1 || break
+      $KT set "k/$(printf %06d $i)" +1h --value "$value-$i" > /dev/null 2>&1 || break
       acked=$i
     done
     kill -9 $SERVER; wait $SERVER 2>/dev/null || true
     echo "lazyfs::clear-cache" > /tmp/faults.fifo; sleep 0.3
     serve "$d" "${args[@]}"
-    $LOOP keys k/ --limit 1000000 > /tmp/keys
+    $KT keys k/ --limit 1000000 > /tmp/keys
     found=$(grep -c . /tmp/keys || true)
     last=$(sort /tmp/keys | tail -1 | tr -dc 0-9 | sed 's/^0*//')
     kill $SERVER; wait $SERVER 2>/dev/null || true

@@ -1,8 +1,8 @@
-# The `loop` command
+# The `kivy-time` command
 
-Reference for every command and flag. `loop --help` and `loop <command> --help`
-print the same flags. `loop man` prints the man page; `loop man --dir DIR`
-writes one page per command (`loop.1`, `loop-set.1`, ...).
+Reference for every command and flag. `kivy-time --help` and `kivy-time <command> --help`
+print the same flags. `kivy-time man` prints the man page; `kivy-time man --dir DIR`
+writes one page per command (`kivy-time.1`, `kivy-time-set.1`, ...).
 
 Times are read as in [formats.md](formats.md), durations as in
 [formats.md](formats.md#durations), schedules as in [cron.md](cron.md).
@@ -11,29 +11,29 @@ Times are read as in [formats.md](formats.md), durations as in
 
 | Command | Needs the server | What it does |
 |---|---|---|
-| [`loop serve`](#serve) | is the server | Runs the server |
-| [`loop health`](#reading) | yes | Checks the server is up and prints its version |
-| [`loop set`](#set) | yes | Writes a key's entry, optionally repeating |
-| [`loop append`](#append) | yes | Adds an entry to a history key |
-| [`loop add`](#add) | yes | Writes a value under a new key made from its time |
-| [`loop cas`](#cas) | yes | `set` if the key's revision matches |
-| [`loop defer`](#defer) | yes | Moves a key's pending entry |
-| [`loop del`](#del) | yes | Deletes a key |
-| [`loop get`](#reading) | yes | Prints a key's latest entry |
-| [`loop exists`](#reading) | yes | Exit 0 if the key exists, 3 if not |
-| [`loop history`](#reading) | yes | Lists a history key's entries |
-| [`loop at`](#reading), [`loop range`](#reading) | yes | Entries in a time span |
-| [`loop next`](#reading) | yes | The next pending entries |
-| [`loop keys`](#reading) | yes | Keys with a prefix |
-| [`loop watch`](#watch) | yes | Prints events as they fire |
-| [`loop subs`](#subs-ack-nack), [`loop ack`](#subs-ack-nack), [`loop nack`](#subs-ack-nack) | yes | Durable subscriptions |
-| [`loop admin`](#admin) | depends | Backup, restore, export, import, verify, reshard, stats |
-| [`loop config`](#config) | no | Shows and checks the server configuration |
-| [`loop time`](#time) | no | Parses and converts times |
-| [`loop cron`](#cron) | no | Explains a cron expression |
-| [`loop token`](#token) | no | Makes an access token |
-| [`loop completions`](#completions) | no | Prints a shell completion script |
-| [`loop man`](#loop-man) | no | Prints man pages |
+| [`kivy-time serve`](#serve) | is the server | Runs the server |
+| [`kivy-time health`](#reading) | yes | Checks the server is up and prints its version |
+| [`kivy-time set`](#set) | yes | Writes a key's entry, optionally repeating |
+| [`kivy-time append`](#append) | yes | Adds an entry to a history key |
+| [`kivy-time add`](#add) | yes | Writes a value under a new key made from its time |
+| [`kivy-time cas`](#cas) | yes | `set` if the key's revision matches |
+| [`kivy-time defer`](#defer) | yes | Moves a key's pending entry |
+| [`kivy-time del`](#del) | yes | Deletes a key |
+| [`kivy-time get`](#reading) | yes | Prints a key's latest entry |
+| [`kivy-time exists`](#reading) | yes | Exit 0 if the key exists, 3 if not |
+| [`kivy-time history`](#reading) | yes | Lists a history key's entries |
+| [`kivy-time at`](#reading), [`kivy-time range`](#reading) | yes | Entries in a time span |
+| [`kivy-time next`](#reading) | yes | The next pending entries |
+| [`kivy-time keys`](#reading) | yes | Keys with a prefix |
+| [`kivy-time watch`](#watch) | yes | Prints events as they fire |
+| [`kivy-time subs`](#subs-ack-nack), [`kivy-time ack`](#subs-ack-nack), [`kivy-time nack`](#subs-ack-nack) | yes | Durable subscriptions |
+| [`kivy-time admin`](#admin) | depends | Backup, restore, export, import, verify, reshard, stats |
+| [`kivy-time config`](#config) | no | Shows and checks the server configuration |
+| [`kivy-time time`](#time) | no | Parses and converts times |
+| [`kivy-time cron`](#cron) | no | Explains a cron expression |
+| [`kivy-time token`](#token) | no | Makes an access token |
+| [`kivy-time completions`](#completions) | no | Prints a shell completion script |
+| [`kivy-time man`](#kivy-time-man) | no | Prints man pages |
 
 ## Global flags
 
@@ -41,19 +41,19 @@ Every command takes these:
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--profile NAME` | `$LOOP_PROFILE`, else `default` | Profile from `cli.toml` ([below](#profiles)) |
+| `--profile NAME` | `$KIVY_TIME_PROFILE`, else `default` | Profile from `cli.toml` ([below](#profiles)) |
 | `-o`, `--output FMT` | `text` | `text`, `json` (one document) or `jsonl` (one object per line) |
 | `--time-format F` | `rfc3339` | How times are printed. Any output format in [formats.md](formats.md#output---time-format) |
 | `--tz ZONE` | the system zone | IANA zone for time input and output, and for schedules |
 | `--socket PATH` | see [Connecting](#connecting) | Server socket |
-| `--token-file PATH` | `$LOOP_TOKEN` | File holding an access token |
+| `--token-file PATH` | `$KIVY_TIME_TOKEN` | File holding an access token |
 | `--timeout D` | `30s` | Gives up on the whole command after this long. `watch` is not limited |
 
 `serve`, `config show` and `admin verify` / `restore` / `reshard` also take:
 
 | Flag | Meaning |
 |---|---|
-| `-c`, `--config FILE` | Config file, read on top of `/etc/loop/loop.toml` and `~/.config/loop/loop.toml` |
+| `-c`, `--config FILE` | Config file, read on top of `/etc/kivy-time/kivy-time.toml` and `~/.config/kivy-time/kivy-time.toml` |
 | `--set SECTION.KEY=VALUE` | Overrides one setting. Repeatable. See [config.md](config.md#overrides) |
 
 ## Connecting
@@ -63,13 +63,13 @@ environment, then the profile, then the default.
 
 | Setting | Flag | Environment | Profile | Default |
 |---|---|---|---|---|
-| Socket | `--socket` | `LOOP_SOCKET` | `socket` | The server config's `[unix] path`, else `$RUNTIME_DIRECTORY/loop.sock`, else `$XDG_RUNTIME_DIR/loop/loop.sock`, else `<data_dir>/loop.sock` |
-| Token | `--token-file` | `LOOP_TOKEN` | `token_file` | none |
+| Socket | `--socket` | `KIVY_TIME_SOCKET` | `socket` | The server config's `[unix] path`, else `$RUNTIME_DIRECTORY/kivy-time.sock`, else `$XDG_RUNTIME_DIR/kivy-time/kivy-time.sock`, else `<data_dir>/kivy-time.sock` |
+| Token | `--token-file` | `KIVY_TIME_TOKEN` | `token_file` | none |
 | Output, time format, zone, timeout | `-o`, `--time-format`, `--tz`, `--timeout` | – | `output`, `time_format`, `tz`, `timeout` | `text`, `rfc3339`, system zone, `30s` |
 
 - The default socket path is worked out from the server config this user
-  sees: the config files and `LOOP_*` variables, as `loop serve` would.
-- An empty `LOOP_SOCKET` or `LOOP_TOKEN` counts as unset.
+  sees: the config files and `KIVY_TIME_*` variables, as `kivy-time serve` would.
+- An empty `KIVY_TIME_SOCKET` or `KIVY_TIME_TOKEN` counts as unset.
 - There is no `--token` flag: a token on the command line shows in `ps` and in
   shell history.
 - **The Unix socket ignores tokens.** The CLI sends one if it has one, but the
@@ -79,15 +79,15 @@ environment, then the profile, then the default.
 
 ## Profiles
 
-`~/.config/loop/cli.toml` (or `$XDG_CONFIG_HOME/loop/cli.toml`):
+`~/.config/kivy-time/cli.toml` (or `$XDG_CONFIG_HOME/kivy-time/cli.toml`):
 
 ```toml
-[profiles.default]        # used unless --profile / LOOP_PROFILE names another
+[profiles.default]        # used unless --profile / KIVY_TIME_PROFILE names another
 output = "json"
 
 [profiles.prod]
-socket = "/srv/loop/loop.sock"
-token_file = "~/.config/loop/prod.token"
+socket = "/srv/kivy-time/kivy-time.sock"
+token_file = "~/.config/kivy-time/prod.token"
 tz = "UTC"
 time_format = "ns"
 timeout = "5s"
@@ -111,7 +111,7 @@ Times are printed with `--time-format`, in `--tz`. Numeric formats (`ns`,
 always respected.
 
 A list that was cut at `--limit` prints `(more results; raise --limit)` on stderr. List commands don't
-page further; use the HTTP API or `loop-client` for that.
+page further; use the HTTP API or `kivy-time-client` for that.
 
 ## Writing
 
@@ -141,7 +141,7 @@ is not pending and never fires. `--fire` makes it fire at once instead.
 ### `set`
 
 ```text
-loop set KEY [TIME] [VALUE] [--fire] [MODE] [SCHEDULE]
+kivy-time set KEY [TIME] [VALUE] [--fire] [MODE] [SCHEDULE]
 ```
 
 Replaces the key's entry. On a history key it adds one, like `append`.
@@ -172,16 +172,16 @@ is stored with it. A schedule that never fires within its limits (`0 0 30 2 *`)
 is rejected (exit 2).
 
 ```sh
-loop set invoices/42 +10s --value-json '{"amount": 120}'
-loop set backup/nightly +1m --schedule '0 3 * * *'   # 03:00 every day, first check in a minute
-loop set report 09:00 --schedule 'weekdays mon-fri 09:00' --tz Europe/Berlin
-loop set readings --max-age 7d
+kivy-time set invoices/42 +10s --value-json '{"amount": 120}'
+kivy-time set backup/nightly +1m --schedule '0 3 * * *'   # 03:00 every day, first check in a minute
+kivy-time set report 09:00 --schedule 'weekdays mon-fri 09:00' --tz Europe/Berlin
+kivy-time set readings --max-age 7d
 ```
 
 ### `append`
 
 ```text
-loop append KEY [TIME] [VALUE] [--fire]
+kivy-time append KEY [TIME] [VALUE] [--fire]
 ```
 
 Adds an entry to a history key; a missing key is created as a history key.
@@ -190,7 +190,7 @@ On a single key it fails with `CONFLICT` (exit 4).
 ### `add`
 
 ```text
-loop add [--prefix P] [--at TIME] [VALUE] [--fire] [--key-format F] [--key-tz Z]
+kivy-time add [--prefix P] [--at TIME] [VALUE] [--fire] [--key-format F] [--key-tz Z]
 ```
 
 Writes under a new key made from the entry's time and prints that key. It
@@ -200,23 +200,23 @@ command fails with `CONFLICT` (exit 4). `--key-format` and `--key-tz` default to
 [formats.md](formats.md#generated-keys).
 
 ```sh
-loop add --prefix temp/ --float 21.5      # → temp/2026-12-07T09:51:03.123456789Z
-loop add --key-format s --value up        # → 1796637063, then 1796637063-1 in the same second
+kivy-time add --prefix temp/ --float 21.5      # → temp/2026-12-07T09:51:03.123456789Z
+kivy-time add --key-format s --value up        # → 1796637063, then 1796637063-1 in the same second
 ```
 
 ### `cas`
 
 ```text
-loop cas KEY [TIME] --rev N [VALUE] [--fire]
+kivy-time cas KEY [TIME] --rev N [VALUE] [--fire]
 ```
 
-`set` only if the key's `mod_rev` is N (`loop get` prints it). `--rev 0` means
+`set` only if the key's `mod_rev` is N (`kivy-time get` prints it). `--rev 0` means
 the key must not exist. A mismatch is `CONFLICT` (exit 4).
 
 ### `defer`
 
 ```text
-loop defer KEY TIME
+kivy-time defer KEY TIME
 ```
 
 Moves the key's pending entry to TIME. No pending entry, or no key: exit 3.
@@ -224,7 +224,7 @@ Moves the key's pending entry to TIME. No pending entry, or no key: exit 3.
 ### `del`
 
 ```text
-loop del KEY
+kivy-time del KEY
 ```
 
 Deletes the key with all its entries and its schedule. A missing key: exit 3.
@@ -233,14 +233,14 @@ Deletes the key with all its entries and its schedule. A missing key: exit 3.
 
 | Command | Prints |
 |---|---|
-| `loop health` | `ok (loop VERSION)`, exit 0 when the server answers |
-| `loop get KEY` | The latest entry and `mod_rev`. With `-o json` the whole key: mode, revisions, entry count |
-| `loop exists KEY` | `yes` (exit 0) or `no` (exit 3) |
-| `loop history KEY [--from T] [--to T] [--limit N] [--reverse]` | Entries of a history key in `[from, to)`, oldest first (`--reverse`: newest first). `--limit` default 100 |
-| `loop at TIME [--limit N]` | Entries in the span TIME names: `2026-12-10` is that whole day, `2026-12-10T15:00` that minute |
-| `loop range FROM TO [--limit N]` | Entries with FROM ≤ time < TO, ordered by time, then key |
-| `loop next [-n N]` | The next N pending entries, soonest first. Default 10 |
-| `loop keys [PREFIX] [--limit N]` | Keys starting with PREFIX, in byte order. Default: all, limit 100 |
+| `kivy-time health` | `ok (kivy-time VERSION)`, exit 0 when the server answers |
+| `kivy-time get KEY` | The latest entry and `mod_rev`. With `-o json` the whole key: mode, revisions, entry count |
+| `kivy-time exists KEY` | `yes` (exit 0) or `no` (exit 3) |
+| `kivy-time history KEY [--from T] [--to T] [--limit N] [--reverse]` | Entries of a history key in `[from, to)`, oldest first (`--reverse`: newest first). `--limit` default 100 |
+| `kivy-time at TIME [--limit N]` | Entries in the span TIME names: `2026-12-10` is that whole day, `2026-12-10T15:00` that minute |
+| `kivy-time range FROM TO [--limit N]` | Entries with FROM ≤ time < TO, ordered by time, then key |
+| `kivy-time next [-n N]` | The next N pending entries, soonest first. Default 10 |
+| `kivy-time keys [PREFIX] [--limit N]` | Keys starting with PREFIX, in byte order. Default: all, limit 100 |
 
 `--limit` is capped by the server's `[limits] list_max` (10000).
 
@@ -250,7 +250,7 @@ An entry line is `TIME  STATE  VALUE`. The state is `pending` (will fire),
 ## `watch`
 
 ```text
-loop watch [KEY | 'prefix*'] [--prefix P] [--from CURSOR] [--count N]
+kivy-time watch [KEY | 'prefix*'] [--prefix P] [--from CURSOR] [--count N]
 ```
 
 Prints events as they fire, until interrupted or `--count` events.
@@ -274,17 +274,17 @@ Durable subscriptions ([events.md](events.md#durable-subscriptions)):
 
 | Command | What it does |
 |---|---|
-| `loop subs create NAME [--key K \| --prefix P] [--ack-wait D] [--max-deliveries N] [--max-inflight N] [--all]` | Creates a subscription. Defaults: all keys, `30s`, `5`, `1000`. `--key 'p*'` is the same as `--prefix p`. `--all` starts with the events still retained; otherwise only new ones |
-| `loop subs delete NAME` | Deletes it |
-| `loop subs list` | Names and settings |
-| `loop subs info NAME` | Pending, in-flight and dead-letter counts |
-| `loop subs fetch NAME [--consumer C] [--max N]` | Takes up to N events (default 10, consumer `cli`). Each must be acked, or it comes back after `ack_wait` |
-| `loop subs claim NAME [--consumer C] [--min-idle D] [--max N]` | Takes over events in flight longer than D (default `1m`) |
-| `loop subs dlq NAME` | Lists the dead-letter queue |
-| `loop subs dlq NAME --replay ID...` | Puts these events back for delivery. Prints how many changed. IDs are required (exit 2 without) |
-| `loop subs dlq NAME --purge ID...` | Drops these events |
-| `loop ack SUB ID` | Acknowledges an event |
-| `loop nack SUB ID [--delay D]` | Gives it back, for redelivery after D, else after the backoff |
+| `kivy-time subs create NAME [--key K \| --prefix P] [--ack-wait D] [--max-deliveries N] [--max-inflight N] [--all]` | Creates a subscription. Defaults: all keys, `30s`, `5`, `1000`. `--key 'p*'` is the same as `--prefix p`. `--all` starts with the events still retained; otherwise only new ones |
+| `kivy-time subs delete NAME` | Deletes it |
+| `kivy-time subs list` | Names and settings |
+| `kivy-time subs info NAME` | Pending, in-flight and dead-letter counts |
+| `kivy-time subs fetch NAME [--consumer C] [--max N]` | Takes up to N events (default 10, consumer `cli`). Each must be acked, or it comes back after `ack_wait` |
+| `kivy-time subs claim NAME [--consumer C] [--min-idle D] [--max N]` | Takes over events in flight longer than D (default `1m`) |
+| `kivy-time subs dlq NAME` | Lists the dead-letter queue |
+| `kivy-time subs dlq NAME --replay ID...` | Puts these events back for delivery. Prints how many changed. IDs are required (exit 2 without) |
+| `kivy-time subs dlq NAME --purge ID...` | Drops these events |
+| `kivy-time ack SUB ID` | Acknowledges an event |
+| `kivy-time nack SUB ID [--delay D]` | Gives it back, for redelivery after D, else after the backoff |
 
 - `subs create` with the settings of an existing subscription does nothing;
   different settings are `CONFLICT` (exit 4).
@@ -293,25 +293,25 @@ Durable subscriptions ([events.md](events.md#durable-subscriptions)):
 - An unknown subscription is exit 3.
 
 ```sh
-loop subs create billing --prefix invoices/
-loop subs fetch billing --max 5 -o jsonl      # id is the "id" field
-loop ack billing 1-11-0
+kivy-time subs create billing --prefix invoices/
+kivy-time subs fetch billing --max 5 -o jsonl      # id is the "id" field
+kivy-time ack billing 1-11-0
 ```
 
 ## `admin`
 
 | Command | Server | What it does |
 |---|---|---|
-| `loop admin flush` | running | Waits until every write so far is durable |
-| `loop admin snapshot` | running | Snapshots every shard now, then removes WAL segments that are no longer needed |
-| `loop admin stats` | running | `rev`, `keys`, `entries`, `pending` |
-| `loop admin info` | running | `stats`, plus server version, protocol version, `max_frame`, `key_max`, `value_max` |
-| `loop admin backup DIR` | running | Backs up a consistent cut of every shard into the new directory DIR (written by the server; a relative DIR is taken from the CLI's working directory) |
-| `loop admin export [--prefix P] [--from T] [--to T]` | running | Writes every key's whole state to stdout as JSON lines |
-| `loop admin import FILE [--format jsonl\|csv] [--batch N]` | running | Loads `export` lines or CSV; `-` reads stdin |
-| `loop admin verify [--data-dir X]` | stopped | Checks snapshot and WAL checksums; exit 1 on an error |
-| `loop admin restore BACKUP [--data-dir X] [--engine memory\|fjall]` | stopped | Restores a backup into a new data directory |
-| `loop admin reshard --shards N [--data-dir X]` | stopped | Changes the shard count |
+| `kivy-time admin flush` | running | Waits until every write so far is durable |
+| `kivy-time admin snapshot` | running | Snapshots every shard now, then removes WAL segments that are no longer needed |
+| `kivy-time admin stats` | running | `rev`, `keys`, `entries`, `pending` |
+| `kivy-time admin info` | running | `stats`, plus server version, protocol version, `max_frame`, `key_max`, `value_max` |
+| `kivy-time admin backup DIR` | running | Backs up a consistent cut of every shard into the new directory DIR (written by the server; a relative DIR is taken from the CLI's working directory) |
+| `kivy-time admin export [--prefix P] [--from T] [--to T]` | running | Writes every key's whole state to stdout as JSON lines |
+| `kivy-time admin import FILE [--format jsonl\|csv] [--batch N]` | running | Loads `export` lines or CSV; `-` reads stdin |
+| `kivy-time admin verify [--data-dir X]` | stopped | Checks snapshot and WAL checksums; exit 1 on an error |
+| `kivy-time admin restore BACKUP [--data-dir X] [--engine memory\|fjall]` | stopped | Restores a backup into a new data directory |
+| `kivy-time admin reshard --shards N [--data-dir X]` | stopped | Changes the shard count |
 
 The offline commands default `--data-dir` to the server config's
 `server.data_dir`. They take `LOCK`, so they refuse a directory a server is
@@ -356,17 +356,17 @@ carry their `type`, as in the HTTP API, so the round trip is exact:
 
 | Command | What it does |
 |---|---|
-| `loop config show [-c FILE] [--set ...]` | Prints the effective configuration, all layers merged. Webhook secrets are hidden |
-| `loop config check` | Loads and checks the full effective config, as `serve` would |
-| `loop config check PATH` | Checks PATH on its own: no system files, no `LOOP_*` variables |
-| `loop config print-default` | Prints the default configuration |
+| `kivy-time config show [-c FILE] [--set ...]` | Prints the effective configuration, all layers merged. Webhook secrets are hidden |
+| `kivy-time config check` | Loads and checks the full effective config, as `serve` would |
+| `kivy-time config check PATH` | Checks PATH on its own: no system files, no `KIVY_TIME_*` variables |
+| `kivy-time config print-default` | Prints the default configuration |
 
 An invalid config is exit 2. See [config.md](config.md).
 
 ## `serve`
 
 ```text
-loop serve [-c FILE] [--set S.K=V ...] [--wal-recovery strict|point-in-time|skip-corrupted]
+kivy-time serve [-c FILE] [--set S.K=V ...] [--wal-recovery strict|point-in-time|skip-corrupted]
 ```
 
 Runs the server in the foreground until SIGTERM or SIGINT. SIGHUP reloads the
@@ -379,8 +379,8 @@ decides what happens to WAL corruption that has valid records after it; see
 
 | Command | What it does |
 |---|---|
-| `loop time now [--time-format F]` | Prints the current time |
-| `loop time convert INPUT [--time-format F] [--unit s\|ms\|us\|ns] [--input-format PATTERN] [--range]` | Parses INPUT and prints it |
+| `kivy-time time now [--time-format F]` | Prints the current time |
+| `kivy-time time convert INPUT [--time-format F] [--unit s\|ms\|us\|ns] [--input-format PATTERN] [--range]` | Parses INPUT and prints it |
 
 - `--unit` sets the unit of a bare integer (otherwise it is guessed from the
   digit count).
@@ -390,30 +390,30 @@ decides what happens to WAL corruption that has valid records after it; see
 - `--time-format all` prints every format.
 
 ```text
-$ loop time convert 2026-12-06 --range --tz UTC
+$ kivy-time time convert 2026-12-06 --range --tz UTC
 2026-12-06T00:00:00Z
 range [2026-12-06T00:00:00Z, 2026-12-07T00:00:00Z) precision Day
 ```
 
 ## `cron`
 
-`loop cron explain EXPR [--next N] [--after TIME]` shows how an expression is read
+`kivy-time cron explain EXPR [--next N] [--after TIME]` shows how an expression is read
 and its next N times (default 10) after TIME (default now), in `--tz`. A bad
 expression is exit 2, with the column marked. See [cron.md](cron.md).
 
 ## `token`
 
-`loop token create [--name N] [--scopes S]` prints:
+`kivy-time token create [--name N] [--scopes S]` prints:
 
-- a new token: `loop_` + 30 random base62 characters + a 6-character crc32c checksum
-- the `[[auth.tokens]]` lines to add to `loop.toml`
+- a new token: `kt_` + 30 random base62 characters + a 6-character crc32c checksum
+- the `[[auth.tokens]]` lines to add to `kivy-time.toml`
 
 Defaults: name `default`, scopes `read,write`. Scopes are `read`, `write` and
 `admin`, each optionally limited to a key prefix (`read:jobs/`). Only the
 sha256 is stored; the token is printed once. A bad scope is exit 2.
 
 ```sh
-loop token create --name ci --scopes read,write:jobs/
+kivy-time token create --name ci --scopes read,write:jobs/
 ```
 
 Tokens are checked by HTTP and RESP, not by the Unix socket. See
@@ -422,11 +422,11 @@ Tokens are checked by HTTP and RESP, not by the Unix socket. See
 ## Completions
 
 ```sh
-source <(loop completions bash)     # ~/.bashrc
-source <(loop completions zsh)      # ~/.zshrc
-loop completions fish | source      # ~/.config/fish/config.fish
-loop completions elvish             # eval the output in rc.elv
-loop completions powershell         # add the output to $PROFILE
+source <(kivy-time completions bash)     # ~/.bashrc
+source <(kivy-time completions zsh)      # ~/.zshrc
+kivy-time completions fish | source      # ~/.config/fish/config.fish
+kivy-time completions elvish             # eval the output in rc.elv
+kivy-time completions powershell         # add the output to $PROFILE
 ```
 
 - Key arguments (`get`, `set`, `watch`, ...) complete from the running server's
@@ -434,17 +434,17 @@ loop completions powershell         # add the output to $PROFILE
 - The completer uses the default socket and profile, and waits at most 1 s.
   With no server it completes nothing.
 
-## `loop man`
+## `kivy-time man`
 
-`loop man` prints `loop(1)`. `loop man --dir DIR` writes `loop.1` and one page
-per subcommand, e.g. `loop-admin-backup.1`.
+`kivy-time man` prints `kivy-time(1)`. `kivy-time man --dir DIR` writes `kivy-time.1` and one page
+per subcommand, e.g. `kivy-time-admin-backup.1`.
 
 ## Exit codes
 
 | Code | Meaning | Examples |
 |---|---|---|
 | 0 | ok | also `ack`/`nack` of an event not in flight |
-| 1 | internal error, or an error with no code | `loop admin verify` found damage, `admin import` bad line, an offline command on a locked or wrong-engine directory |
+| 1 | internal error, or an error with no code | `kivy-time admin verify` found damage, `admin import` bad line, an offline command on a locked or wrong-engine directory |
 | 2 | invalid input | bad flag, time, duration, schedule, cron, scope, config, unknown profile; `INVALID_ARGUMENT`, `UNPROCESSABLE` (e.g. cross-shard), `TOO_LARGE` |
 | 3 | not found | `get`, `del`, `defer`, `exists` on a missing key; `defer` with no pending entry; unknown subscription |
 | 4 | conflict | `cas` revision mismatch, `append` to a single key, `add` with every suffix taken, `subs create` with other settings |
@@ -452,5 +452,5 @@ per subcommand, e.g. `loop-admin-backup.1`.
 | 6 | unavailable or overloaded | no server at the socket, `OVERLOADED`, `UNAVAILABLE`, `RATE_LIMITED` |
 | 7 | timeout | `--timeout` passed, server `TIMEOUT` |
 
-Writing to a closed pipe (`loop man | head`) is exit 0. The error codes behind
+Writing to a closed pipe (`kivy-time man | head`) is exit 0. The error codes behind
 these are listed in [protocol.md](protocol.md).

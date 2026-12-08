@@ -8,14 +8,14 @@ Routes live under `/v1`.
 - **Errors:** RFC 9457 `application/problem+json`, with fields `type`, `title`, `status`, `detail`, `code` and `request_id`. Every code, with its status, is in [errors.md](errors.md).
 - **Request ids:** every response carries `X-Request-Id`. A client's own id is kept when it is 1 to 64 visible ASCII characters (no spaces); otherwise the server makes one.
 - **Examples:** [examples/python/http_sse.py](../examples/python/http_sse.py) (SSE) and [examples/node/http_ws.mjs](../examples/node/http_ws.mjs) (WebSocket).
-- **OpenAPI 3.1:** `GET /v1/openapi.json`, also checked in as [openapi.json](openapi.json). It is generated from the handlers, and a test fails when the file is stale (`UPDATE_OPENAPI=1 cargo test -p loop-server --test http openapi` rewrites it).
+- **OpenAPI 3.1:** `GET /v1/openapi.json`, also checked in as [openapi.json](openapi.json). It is generated from the handlers, and a test fails when the file is stale (`UPDATE_OPENAPI=1 cargo test -p kivy-time-server --test http openapi` rewrites it).
 - **HTTPS:** set `[http] tls_cert` and `tls_key` (PEM). HTTP/2 is negotiated with ALPN. A new certificate is picked up on SIGHUP.
 - **Tracing:** a valid W3C `traceparent` header puts its trace id on the request's log lines (`trace_id`), next to `request_id`.
 - **Compression:** gzip for clients that send `Accept-Encoding: gzip` (`[http] compression`). Event streams are not compressed.
 
 ## Auth
 
-`Authorization: Bearer loop_...`. Create tokens with `loop token create` and list them in `[[auth.tokens]]`.
+`Authorization: Bearer kivy_time_...`. Create tokens with `kivy-time token create` and list them in `[[auth.tokens]]`.
 
 - **Without tokens:** no header is needed, which the server allows only on a loopback address.
 - **Scopes:**
@@ -48,7 +48,7 @@ Routes live under `/v1`.
 | `tz` | Zone for time input and output (default `[time] default_tz`) |
 | `durability` | `async`, `group`, `sync` for writes (default `[durability] default`) |
 
-Times in input accept everything `loop time convert` does: RFC 3339, `+10m`, `in 2h`, epoch numbers, and so on.
+Times in input accept everything `kivy-time time convert` does: RFC 3339, `+10m`, `in 2h`, epoch numbers, and so on.
 
 ## Keys
 
@@ -140,7 +140,7 @@ Paged routes accept `limit` (default 100, at most `[limits] list_max`; 0 means 1
   - `event: lagged`: the client was too slow and events were dropped
   - `event: reset`: history was trimmed past the cursor; the stream resumes from now
 - **Resuming:** send `Last-Event-ID` (or `?cursor=`). Events still within `[events] replay_window_secs` / `replay_max_events` are replayed; older history gives `reset`.
-- The stream opens with `retry:` (`sse_retry_ms`) and a `: loop` comment, so proxies and clients see it at once; a keep-alive comment follows every `sse_keepalive_secs`.
+- The stream opens with `retry:` (`sse_retry_ms`) and a `: kivy-time` comment, so proxies and clients see it at once; a keep-alive comment follows every `sse_keepalive_secs`.
 - Headers: `Content-Type: text/event-stream`, `Cache-Control: no-cache` and `X-Accel-Buffering: no` (nginx doesn't buffer it).
 - A watcher that falls more than `[events] subscriber_queue` events behind gets `lagged`, and the stream ends. Reconnect with the last `id:` to resume.
 - More than `max_streams` open streams gets `503 OVERLOADED`.

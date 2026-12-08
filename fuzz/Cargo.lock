@@ -1162,6 +1162,83 @@ dependencies = [
 ]
 
 [[package]]
+name = "kivy-time-core"
+version = "0.0.0"
+dependencies = [
+ "arc-swap",
+ "crc32c",
+ "fail",
+ "fjall",
+ "foldhash",
+ "imbl",
+ "jiff",
+ "quick_cache",
+ "rustix",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "kivy-time-fuzz"
+version = "0.0.0"
+dependencies = [
+ "jiff",
+ "kivy-time-core",
+ "kivy-time-proto",
+ "kivy-time-server",
+ "libfuzzer-sys",
+ "serde_json",
+]
+
+[[package]]
+name = "kivy-time-proto"
+version = "0.0.0"
+dependencies = [
+ "kivy-time-core",
+ "thiserror",
+]
+
+[[package]]
+name = "kivy-time-server"
+version = "0.0.0"
+dependencies = [
+ "arc-swap",
+ "axum",
+ "base64 0.23.1",
+ "crc32c",
+ "futures-util",
+ "hmac",
+ "hyper-util",
+ "jiff",
+ "kivy-time-core",
+ "kivy-time-proto",
+ "metrics",
+ "metrics-exporter-prometheus",
+ "reqwest",
+ "rustix",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "toml",
+ "tower-http 0.7.1",
+ "tower-service",
+ "tracing",
+ "tracing-appender",
+ "tracing-journald",
+ "tracing-subscriber",
+ "utoipa",
+ "utoipa-axum",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1232,83 +1309,6 @@ dependencies = [
  "scoped-tls",
  "tracing",
  "tracing-subscriber",
-]
-
-[[package]]
-name = "loop-core"
-version = "0.0.0"
-dependencies = [
- "arc-swap",
- "crc32c",
- "fail",
- "fjall",
- "foldhash",
- "imbl",
- "jiff",
- "quick_cache",
- "rustix",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tracing",
- "xxhash-rust",
-]
-
-[[package]]
-name = "loop-fuzz"
-version = "0.0.0"
-dependencies = [
- "jiff",
- "libfuzzer-sys",
- "loop-core",
- "loop-proto",
- "loop-server",
- "serde_json",
-]
-
-[[package]]
-name = "loop-proto"
-version = "0.0.0"
-dependencies = [
- "loop-core",
- "thiserror",
-]
-
-[[package]]
-name = "loop-server"
-version = "0.0.0"
-dependencies = [
- "arc-swap",
- "axum",
- "base64 0.23.1",
- "crc32c",
- "futures-util",
- "hmac",
- "hyper-util",
- "jiff",
- "loop-core",
- "loop-proto",
- "metrics",
- "metrics-exporter-prometheus",
- "reqwest",
- "rustix",
- "rustls-pki-types",
- "serde",
- "serde_json",
- "sha2",
- "thiserror",
- "tokio",
- "tokio-rustls",
- "toml",
- "tower-http 0.7.1",
- "tower-service",
- "tracing",
- "tracing-appender",
- "tracing-journald",
- "tracing-subscriber",
- "utoipa",
- "utoipa-axum",
 ]
 
 [[package]]

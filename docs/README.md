@@ -1,4 +1,4 @@
-# loop documentation
+# kivy-time documentation
 
 The pages are grouped by what you need. Tutorials teach, how-to guides
 solve one task, reference pages describe everything exactly, and
@@ -25,11 +25,11 @@ explanations give the background ([Diátaxis](https://diataxis.fr/)).
 
 | Page | |
 |---|---|
-| [cli.md](cli.md) | Every `loop` command and flag, exit codes |
-| [config.md](config.md) | Every setting in `loop.toml` |
+| [cli.md](cli.md) | Every `kivy-time` command and flag, exit codes |
+| [config.md](config.md) | Every setting in `kivy-time.toml` |
 | [http.md](http.md) | The HTTP API: auth, routes, SSE, WebSocket |
 | [openapi.json](openapi.json) | OpenAPI 3.1 description of the HTTP API |
-| [resp.md](resp.md) | The Redis protocol frontend and `LOOP.*` commands |
+| [resp.md](resp.md) | The Redis protocol frontend and `KT.*` commands |
 | [protocol.md](protocol.md) | The Unix-socket wire protocol |
 | [events.md](events.md) | Watches, durable subscriptions, the DLQ, catch-up |
 | [webhooks.md](webhooks.md) | Webhook endpoints and hook commands |

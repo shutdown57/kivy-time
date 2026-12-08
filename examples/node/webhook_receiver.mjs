@@ -4,9 +4,9 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import http from "node:http";
 
-const secret = Buffer.from(process.env.LOOP_WEBHOOK_SECRET.replace(/^whsec_/, ""), "base64");
-const PORT = Number(process.env.LOOP_NODE_HOOK_PORT ?? 8002);
-const BASE = process.env.LOOP_HTTP ?? "http://127.0.0.1:7170";
+const secret = Buffer.from(process.env.KIVY_TIME_WEBHOOK_SECRET.replace(/^whsec_/, ""), "base64");
+const PORT = Number(process.env.KIVY_TIME_NODE_HOOK_PORT ?? 8002);
+const BASE = process.env.KIVY_TIME_HTTP ?? "http://127.0.0.1:7170";
 const KEY = "examples/webhook/node";
 const seen = new Set();
 
@@ -49,7 +49,7 @@ const server = http.createServer((req, res) => {
 });
 await new Promise((ok) => server.listen(PORT, "127.0.0.1", ok));
 
-const auth = process.env.LOOP_TOKEN ? { authorization: `Bearer ${process.env.LOOP_TOKEN}` } : {};
+const auth = process.env.KIVY_TIME_TOKEN ? { authorization: `Bearer ${process.env.KIVY_TIME_TOKEN}` } : {};
 const r = await fetch(`${BASE}/v1/keys/${encodeURIComponent(KEY)}`, {
   method: "PUT",
   headers: { "content-type": "application/json", ...auth },

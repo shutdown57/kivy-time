@@ -12,11 +12,11 @@ import (
 
 func main() {
 	ctx := context.Background()
-	r := redis.NewClient(&redis.Options{Addr: os.Getenv("LOOP_RESP")})
+	r := redis.NewClient(&redis.Options{Addr: os.Getenv("KIVY_TIME_RESP")})
 	if err := r.Ping(ctx).Err(); err != nil {
 		panic(err)
 	}
-	if err := r.Do(ctx, "LOOP.SET", "clients/go-redis", "+1h", "VALUE", "go").Err(); err != nil {
+	if err := r.Do(ctx, "KT.SET", "clients/go-redis", "+1h", "VALUE", "go").Err(); err != nil {
 		panic(err)
 	}
 	t, err := r.Get(ctx, "clients/go-redis").Result()

@@ -8,19 +8,19 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 only="${1:-}"
 
-cargo build -q -p loop-cli -p loop-client --examples --bins
-LOOP="$PWD/target/debug/loop"
+cargo build -q -p kivy-time-cli -p kivy-time-client --examples --bins
+KT="$PWD/target/debug/kivy-time"
 T="$(mktemp -d)"
 port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
 HTTP_PORT=$(port) RESP_PORT=$(port) PY_HOOK=$(port) NODE_HOOK=$(port)
 SECRET="whsec_$(head -c 32 /dev/urandom | base64)"
 
-"$LOOP" token create --name examples --scopes admin > "$T/token"
-export LOOP_TOKEN="$(head -1 "$T/token")"
-export LOOP_HTTP="http://127.0.0.1:$HTTP_PORT" LOOP_RESP="127.0.0.1:$RESP_PORT"
-export LOOP_SOCKET="$T/loop.sock" LOOP_WEBHOOK_SECRET="$SECRET"
-export LOOP_PY_HOOK_PORT=$PY_HOOK LOOP_NODE_HOOK_PORT=$NODE_HOOK
-cat > "$T/loop.toml" <<TOML
+"$KT" token create --name examples --scopes admin > "$T/token"
+export KIVY_TIME_TOKEN="$(head -1 "$T/token")"
+export KIVY_TIME_HTTP="http://127.0.0.1:$HTTP_PORT" KIVY_TIME_RESP="127.0.0.1:$RESP_PORT"
+export KIVY_TIME_SOCKET="$T/kivy-time.sock" KIVY_TIME_WEBHOOK_SECRET="$SECRET"
+export KIVY_TIME_PY_HOOK_PORT=$PY_HOOK KIVY_TIME_NODE_HOOK_PORT=$NODE_HOOK
+cat > "$T/kivy-time.toml" <<TOML
 [server]
 data_dir = "$T/data"
 # Small: the defaults preallocate 64 MiB of WAL per shard.
@@ -28,7 +28,7 @@ data_dir = "$T/data"
 shards = 2
 wal_segment_bytes = 1048576
 [unix]
-path = "$T/loop.sock"
+path = "$T/kivy-time.sock"
 [http]
 listen = "127.0.0.1:$HTTP_PORT"
 [resp]
@@ -49,10 +49,10 @@ secrets = ["$SECRET"]
 $(tail -n +2 "$T/token")
 TOML
 
-HOME="$T" "$LOOP" serve -c "$T/loop.toml" > "$T/server.log" 2>&1 &
+HOME="$T" "$KT" serve -c "$T/kivy-time.toml" > "$T/server.log" 2>&1 &
 SERVER=$!
 trap 'kill $SERVER 2>/dev/null; wait $SERVER 2>/dev/null; rm -rf -- "${T:?}"' EXIT
-for _ in $(seq 100); do curl -sf "$LOOP_HTTP/ready" > /dev/null && break; sleep 0.1; done
+for _ in $(seq 100); do curl -sf "$KIVY_TIME_HTTP/ready" > /dev/null && break; sleep 0.1; done
 
 pass=0 fail=0 skip=0
 run() { # name, needed command, command...
@@ -68,8 +68,8 @@ run() { # name, needed command, command...
   fi
 }
 export PATH="$PWD/target/debug:$PATH"
-run rust/embedded cargo  cargo run -q -p loop-client --example embedded
-run rust/client   cargo  cargo run -q -p loop-client --example client
+run rust/embedded cargo  cargo run -q -p kivy-time-client --example embedded
+run rust/client   cargo  cargo run -q -p kivy-time-client --example client
 run python/http_sse python3 python3 -I examples/python/http_sse.py
 run python/resp     python3 python3 -I examples/python/resp_sub.py
 run python/webhook  python3 python3 -I examples/python/webhook_receiver.py
@@ -77,7 +77,7 @@ run node/http_ws    node node examples/node/http_ws.mjs
 run node/resp       node node examples/node/resp.mjs
 run node/webhook    node node examples/node/webhook_receiver.mjs
 run shell/curl      curl bash examples/shell/curl.sh
-run shell/cli       loop bash examples/shell/cli.sh
+run shell/cli       kivy-time bash examples/shell/cli.sh
 run shell/redis-cli redis-cli bash examples/shell/redis-cli.sh
 echo "$pass passed, $fail failed, $skip skipped"
 if [[ $fail -gt 0 ]]; then echo "--- server log"; tail -20 "$T/server.log"; exit 1; fi

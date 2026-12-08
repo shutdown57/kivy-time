@@ -117,8 +117,8 @@ let stuck = db.claim("billing", "worker-2", min_idle, 100); // take over idle de
 | `ordered_per_key` | false | one event in flight per key; later events of the shard wait |
 | `deliver` | `All` | `All` (oldest retained), `New`, `From(time)`: retained events that **fired** at or after `time` (compared with `fired_at`, not the due time) |
 
-- **Frontend defaults differ:** HTTP (`POST /v1/subs`), RESP (`LOOP.SUB.CREATE`)
-  and `loop subs create` default to `new`; pass `deliver: "all"` / `--all` for
+- **Frontend defaults differ:** HTTP (`POST /v1/subs`), RESP (`KT.SUB.CREATE`)
+  and `kivy-time subs create` default to `new`; pass `deliver: "all"` / `--all` for
   the oldest retained event. `All` is the default only for the Rust `SubConfig`.
 - **Rules:** names are 1 to 256 bytes; `ack_wait`, `max_inflight` and
   `max_deliveries` must be greater than 0 (`INVALID_ARGUMENT`).

@@ -1,13 +1,13 @@
-"""Redis protocol: a durable subscription read with LOOP.SUB.READ, then
+"""Redis protocol: a durable subscription read with KT.SUB.READ, then
 acked. A minimal RESP client is inlined; with redis-py it is
-`r.execute_command("LOOP.SUB.READ", "py-jobs", "CONSUMER", "c1", "BLOCK", 5000)`.
+`r.execute_command("KT.SUB.READ", "py-jobs", "CONSUMER", "c1", "BLOCK", 5000)`.
 
-    LOOP_RESP=127.0.0.1:6380 LOOP_TOKEN=... python3 resp_sub.py
+    KIVY_TIME_RESP=127.0.0.1:6380 KIVY_TIME_TOKEN=... python3 resp_sub.py
 """
 import os
 import socket
 
-host, port = os.environ.get("LOOP_RESP", "127.0.0.1:6380").rsplit(":", 1)
+host, port = os.environ.get("KIVY_TIME_RESP", "127.0.0.1:6380").rsplit(":", 1)
 conn = socket.create_connection((host, int(port)), timeout=15)
 rd = conn.makefile("rb")
 
@@ -42,16 +42,16 @@ def as_map(flat):
     return dict(zip(flat[::2], flat[1::2]))
 
 
-if os.environ.get("LOOP_TOKEN"):
-    cmd("AUTH", os.environ["LOOP_TOKEN"])
+if os.environ.get("KIVY_TIME_TOKEN"):
+    cmd("AUTH", os.environ["KIVY_TIME_TOKEN"])
 try:
-    cmd("LOOP.SUB.DEL", "py-jobs")
+    cmd("KT.SUB.DEL", "py-jobs")
 except RuntimeError:
     pass
-cmd("LOOP.SUB.CREATE", "py-jobs", "FILTER", "examples/resp/py/*")
-print("set:", as_map(cmd("LOOP.SET", "examples/resp/py/job", "+200ms", "VALUE", "hello", "FIRE")))
-items = as_map(cmd("LOOP.SUB.READ", "py-jobs", "CONSUMER", "c1", "COUNT", "1", "BLOCK", "5000"))["items"]
+cmd("KT.SUB.CREATE", "py-jobs", "FILTER", "examples/resp/py/*")
+print("set:", as_map(cmd("KT.SET", "examples/resp/py/job", "+200ms", "VALUE", "hello", "FIRE")))
+items = as_map(cmd("KT.SUB.READ", "py-jobs", "CONSUMER", "c1", "COUNT", "1", "BLOCK", "5000"))["items"]
 assert items, "no event within 5 s"
 ev = as_map(items[0])
 print("due:", ev["key"], ev["value"], "id", ev["id"])
-print("acked:", cmd("LOOP.ACK", "py-jobs", ev["id"]))
+print("acked:", cmd("KT.ACK", "py-jobs", ev["id"]))

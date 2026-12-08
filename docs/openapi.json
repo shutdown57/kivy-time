@@ -1,7 +1,7 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "loop HTTP API",
+    "title": "kivy-time HTTP API",
     "description": "Time-keyed state with events. Reference: docs/http.md.",
     "version": "0.0.0"
   },
@@ -2890,7 +2890,7 @@
       "token": {
         "type": "http",
         "scheme": "bearer",
-        "description": "`loop_...` token (`loop token create`)"
+        "description": "`kivy_time_...` token (`kivy-time token create`)"
       }
     }
   },

@@ -1,50 +1,50 @@
-# Maintainer: loop developers
+# Maintainer: kivy-time developers
 # Follows https://wiki.archlinux.org/title/Rust_package_guidelines
-pkgname=loop
+pkgname=kivy-time
 pkgver=0.0.0
 pkgrel=1
 pkgdesc='Time-keyed store and scheduler'
 arch=('x86_64' 'aarch64')
-url='https://github.com/shutdown57/kv-time'
+url='https://github.com/shutdown57/kivy-time'
 license=('MIT OR Apache-2.0')
 depends=('gcc-libs' 'glibc')
 makedepends=('cargo')
-backup=('etc/loop/loop.toml')
+backup=('etc/kivy-time/kivy-time.toml')
 # makepkg's lto compiles aws-lc-sys's C to GCC LTO objects that rust-lld can't link.
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
 sha256sums=('SKIP') # ponytail: pinned by release-plz/dist once tags exist
 
 prepare() {
-  cd kv-time-$pkgver
+  cd kivy-time-$pkgver
   export RUSTUP_TOOLCHAIN=stable
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
-  cd kv-time-$pkgver
+  cd kivy-time-$pkgver
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
-  cargo build --frozen --release -p loop-cli
-  ./target/release/loop man --dir target/man
-  for sh in bash zsh fish; do ./target/release/loop completions $sh > target/loop.$sh; done
+  cargo build --frozen --release -p kivy-time-cli
+  ./target/release/kivy-time man --dir target/man
+  for sh in bash zsh fish; do ./target/release/kivy-time completions $sh > target/kivy-time.$sh; done
 }
 
 check() {
-  cd kv-time-$pkgver
+  cd kivy-time-$pkgver
   export RUSTUP_TOOLCHAIN=stable
   cargo test --frozen --workspace
 }
 
 package() {
-  cd kv-time-$pkgver
-  install -Dm755 target/release/loop -t "$pkgdir/usr/bin"
-  install -Dm644 packaging/systemd/loop.service -t "$pkgdir/usr/lib/systemd/system"
-  install -Dm644 packaging/systemd/loop-user.service "$pkgdir/usr/lib/systemd/user/loop.service"
-  install -Dm644 /dev/null "$pkgdir/etc/loop/loop.toml"
+  cd kivy-time-$pkgver
+  install -Dm755 target/release/kivy-time -t "$pkgdir/usr/bin"
+  install -Dm644 packaging/systemd/kivy-time.service -t "$pkgdir/usr/lib/systemd/system"
+  install -Dm644 packaging/systemd/kivy-time-user.service "$pkgdir/usr/lib/systemd/user/kivy-time.service"
+  install -Dm644 /dev/null "$pkgdir/etc/kivy-time/kivy-time.toml"
   install -Dm644 target/man/*.1 -t "$pkgdir/usr/share/man/man1"
-  install -Dm644 target/loop.bash "$pkgdir/usr/share/bash-completion/completions/loop"
-  install -Dm644 target/loop.zsh "$pkgdir/usr/share/zsh/site-functions/_loop"
-  install -Dm644 target/loop.fish "$pkgdir/usr/share/fish/vendor_completions.d/loop.fish"
+  install -Dm644 target/kivy-time.bash "$pkgdir/usr/share/bash-completion/completions/kivy-time"
+  install -Dm644 target/kivy-time.zsh "$pkgdir/usr/share/zsh/site-functions/_kivy-time"
+  install -Dm644 target/kivy-time.fish "$pkgdir/usr/share/fish/vendor_completions.d/kivy-time.fish"
   install -Dm644 LICENSE-MIT LICENSE-APACHE -t "$pkgdir/usr/share/licenses/$pkgname"
 }

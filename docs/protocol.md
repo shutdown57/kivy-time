@@ -1,8 +1,8 @@
 # Binary protocol (Unix socket)
 
 Protocol version **1**. The version is tracked separately from the crate
-version. Code: `crates/loop-proto` (the frame and message codec) and
-`crates/loop-server/src/unix.rs` (the server).
+version. Code: `crates/kivy-time-proto` (the frame and message codec) and
+`crates/kivy-time-server/src/unix.rs` (the server).
 
 ## Frames
 
@@ -16,13 +16,13 @@ All integers are little-endian.
 - A `len` over `max_frame` (`[unix] max_frame_bytes`, default 16 MiB) is refused with `TOO_LARGE` before anything is allocated, and the connection closes.
 - `flags` is reserved and must be 0. A request with other flags gets `INVALID_ARGUMENT` under its req_id; the connection stays open.
 - Requests have kinds below 128; responses have kinds 128 and up.
-- Payload fields use the WAL codec (`loop_core::codec`):
+- Payload fields use the WAL codec (`kivy_time_core::codec`):
   - strings and bytes: `u32` length, then the bytes
   - `Option`: a `u8` 0/1, then the value
   - lists: a `u32` count, then the items
   - durations: `u64` nanoseconds
   - times: `i64` nanoseconds since the Unix epoch
-  - ops and values: the same encoding as in the WAL (`loop_core::codec`, `put_op_body` / `put_value`)
+  - ops and values: the same encoding as in the WAL (`kivy_time_core::codec`, `put_op_body` / `put_value`)
   - booleans: a `u8` 0/1
 
 ### Shared encodings

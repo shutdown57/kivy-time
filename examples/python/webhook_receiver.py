@@ -20,10 +20,10 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from loop_http import call, key_path  # noqa: E402
+from kivy_time_http import call, key_path  # noqa: E402
 
-SECRET = base64.b64decode(os.environ["LOOP_WEBHOOK_SECRET"].removeprefix("whsec_"))
-PORT = int(os.environ.get("LOOP_PY_HOOK_PORT", "8001"))
+SECRET = base64.b64decode(os.environ["KIVY_TIME_WEBHOOK_SECRET"].removeprefix("whsec_"))
+PORT = int(os.environ.get("KIVY_TIME_PY_HOOK_PORT", "8001"))
 KEY = "examples/webhook/python"
 seen = set()
 done = threading.Event()

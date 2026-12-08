@@ -1,13 +1,13 @@
 # Error codes
 
-Every error `loop` returns carries one of these codes, on every surface:
+Every error `kivy-time` returns carries one of these codes, on every surface:
 
 - **HTTP:** the `code` field of the `application/problem+json` body ([http.md](http.md#status-codes)).
 - **Unix socket:** the `u16` in an `Error` frame ([protocol.md](protocol.md#errors-and-closing)).
 - **RESP:** the error line's prefix ([resp.md](resp.md#errors)).
 - **CLI:** the process exit code ([cli.md](cli.md#exit-codes)).
 
-Code: `loop_proto::Code`. A code a client doesn't know decodes as `INTERNAL`.
+Code: `kivy_time_proto::Code`. A code a client doesn't know decodes as `INTERNAL`.
 
 | Code | Wire | HTTP | RESP | CLI exit | Meaning | What to do |
 |---|---|---|---|---|---|---|

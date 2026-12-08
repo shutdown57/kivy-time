@@ -1,6 +1,6 @@
 # Durability
 
-How loop stores data on disk, what each durability mode promises, and what
+How kivy-time stores data on disk, what each durability mode promises, and what
 happens when the disk misbehaves.
 
 ## Layout
@@ -69,7 +69,7 @@ won't contain.
 ## Snapshots
 
 Taken every `snapshot_interval_secs` or after `snapshot_wal_bytes` of WAL, on a
-background thread, from an O(1) copy of the state. `loop admin snapshot` takes
+background thread, from an O(1) copy of the state. `kivy-time admin snapshot` takes
 one on every shard now.
 
 Format: file header, CRC32C'd chunks of key records, footer
@@ -90,7 +90,7 @@ that only hold revisions covered by the oldest kept snapshot.
 4. a bad record:
    - **torn tail**: no valid record follows it. Its bytes are copied to
      `quarantine/` and zeroed in the segment; a `warn` is logged.
-   - **corruption in the middle**: valid records follow. loop refuses to start
+   - **corruption in the middle**: valid records follow. kivy-time refuses to start
      and names the segment and offset, unless started with
      - `--wal-recovery=point-in-time`: keep everything before the bad record,
        quarantine the rest
@@ -107,15 +107,15 @@ Replay runs at about 2.7M records/s (release build, see benchmarks.md).
 
 ## btrfs
 
-When the WAL directory is created on btrfs (detected with `statfs`), loop sets
+When the WAL directory is created on btrfs (detected with `statfs`), kivy-time sets
 NOCOW on it (`chattr +C`), as systemd-journald does, so WAL files aren't
 copy-on-write. Snapshot files keep CoW. A btrfs snapshot or reflink of the
 directory makes the files CoW again until they are rewritten. If NOCOW can't be
-set, loop logs a warning and continues.
+set, kivy-time logs a warning and continues.
 
 ## Checking a data directory
 
-`loop admin verify [--data-dir DIR]` checks every snapshot and WAL checksum
+`kivy-time admin verify [--data-dir DIR]` checks every snapshot and WAL checksum
 without changing anything. On a fjall directory it opens every shard and
 reads back every key record and index entry (fjall checks block checksums),
 and compares the key count with the shard's own. The server must be stopped (it takes `LOCK`).
@@ -134,7 +134,7 @@ With the memory engine, entry values of at least `storage.vlog_threshold_bytes` 
 - **Garbage collection:** in the same snapshot job, the live values of any segment less than half live are copied into the new segment.
 - **Deleting:** a segment is deleted when no retained snapshot lists it in its `.segs` file. Backups don't refer to segments: they inline values.
 
-Moving a value changes no revision and writes no WAL record. Recovery gives the same state: the snapshot's pointers plus the WAL's inline values. `loop admin reshard` inlines values.
+Moving a value changes no revision and writes no WAL record. Recovery gives the same state: the snapshot's pointers plus the WAL's inline values. `kivy-time admin reshard` inlines values.
 
 ## Retention
 
@@ -146,7 +146,7 @@ the WAL. With the fjall engine a sweep reads every key.
 
 ## Backup and restore
 
-`loop admin backup DIR` (or `POST /v1/admin/backup`) runs while the server is live:
+`kivy-time admin backup DIR` (or `POST /v1/admin/backup`) runs while the server is live:
 
 1. **Cut:** every shard writer finishes its current batch, takes an O(1) view of its state and waits at a barrier until all shards have one. Writes pause for about as long as the longest batch. The cut is consistent: if a write was acknowledged before another one began, a backup holding the second also holds the first, on any shard.
 2. **Write:** each shard's view goes into `DIR/shard-<i>/snap/<rev>.snap`, in the snapshot format, with value-log values inlined. Then `DIR/BACKUP.json` is written, last. A backup without `BACKUP.json` is incomplete.
@@ -156,7 +156,7 @@ the WAL. With the fjall engine a sweep reads every key.
 | Field | Meaning |
 |---|---|
 | `format_version` | Data format (now 1) |
-| `version` | The loop version that wrote it |
+| `version` | The kivy-time version that wrote it |
 | `engine` | `memory` or `fjall`, the server's engine |
 | `shards` | Shard count |
 | `revs` | Each shard's revision at the cut |
@@ -166,7 +166,7 @@ the WAL. With the fjall engine a sweep reads every key.
 
 `DIR` must be an absolute path that doesn't exist yet. The server process writes it, with mode 0600 files.
 
-`loop admin restore DIR --data-dir X [--engine memory|fjall]` runs offline:
+`kivy-time admin restore DIR --data-dir X [--engine memory|fjall]` runs offline:
 
 1. checks every file against `BACKUP.json` and refuses a newer format
 2. builds the data directory in `X.restore-tmp`, with the backup's engine or the one given (so it also moves data between engines)
@@ -196,7 +196,7 @@ Limits: a fjall shard is read into memory to write its backup, and restore reads
 Feature flags, as in ext4:
 
 - `compat`: an older build may ignore the feature.
-- `ro_compat`: an older build could open the directory read-only. loop has no
+- `ro_compat`: an older build could open the directory read-only. kivy-time has no
   read-only mode, so an unknown `ro_compat` feature also refuses to start.
 - `incompat`: an older build must refuse.
 
@@ -220,13 +220,13 @@ Limits:
 
 - A history key is one record, so each write rewrites all its entries. Prefer `max_entries` or `max_age` for long histories.
 - A retention sweep reads every key.
-- `loop admin reshard` is memory-engine only. `admin snapshot` syncs the journal.
+- `kivy-time admin reshard` is memory-engine only. `admin snapshot` syncs the journal.
 - Read errors on this engine are logged and read as missing. Writes fail instead.
 
 ## Tests
 
 - SIGKILL: the writer process is killed at random moments, 200 runs each for
-  `group` and `async` (`LOOP_CRASH_RUNS=200`; CI runs 40). No acknowledged
+  `group` and `async` (`KIVY_TIME_CRASH_RUNS=200`; CI runs 40). No acknowledged
   write is lost, and the recovered state is always an exact prefix of the
   workload. SIGKILL keeps the page cache, so this covers process crashes only.
 - Failpoints (`--features failpoints`): ENOSPC on write, EIO on fsync after

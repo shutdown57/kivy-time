@@ -65,7 +65,7 @@ Macros: `@yearly` = `@annually` = `0 0 1 1 *`, `@monthly` = `0 0 1 * *`,
 Errors name the field and the column:
 
 ```text
-$ loop cron explain "*/5 * * * x"
+$ kivy-time cron explain "*/5 * * * x"
 error: bad day-of-week value "x" (at column 11)
   */5 * * * x
             ^
@@ -105,7 +105,7 @@ When the server starts, entries whose due time passed while it was down are
 handled once, by policy:
 
 - A repeating key uses its own policy, set when it was written
-  (`loop set --catch-up`, HTTP `catch_up`; default `one`).
+  (`kivy-time set --catch-up`, HTTP `catch_up`; default `one`).
 - Any other overdue entry uses `[scheduler] catch_up_default` (default
   `one`): `one` and `all` fire it, `skip` leaves it unfired (`silent`).
 
@@ -123,10 +123,10 @@ While the server runs, a repeating entry that fires late (a stalled machine)
 fires once; occurrences already past are coalesced into it and counted in
 `missed`.
 
-## `loop cron explain`
+## `kivy-time cron explain`
 
 ```text
-$ loop cron explain "30 2 * * *" --tz America/New_York --after 2026-03-07 --next 3
+$ kivy-time cron explain "30 2 * * *" --tz America/New_York --after 2026-03-07 --next 3
 expression    30 2 * * *
 second        0
 minute        30
@@ -147,10 +147,10 @@ next 3 in America/New_York:
 The test suite compares results with the `croner` crate, in UTC and around
 DST changes. Intended differences:
 
-- croner ORs the day fields even when one starts with `*` (like `*/2`); loop
+- croner ORs the day fields even when one starts with `*` (like `*/2`); kivy-time
   follows Vixie cron and ANDs them.
 - Fixed-time vs interval: croner's default treats a job as fixed-time only
-  when second, minute and hour are single values. loop also counts lists of
+  when second, minute and hour are single values. kivy-time also counts lists of
   plain numbers (`0,30 2 * * *`) and ignores the second field, so
-  `0,30 2 * * *` fires once at the jump in loop and not at all in croner.
-- `L` alone in day-of-week (Quartz: Saturday) is an error in loop; write `6` or `SAT`.
+  `0,30 2 * * *` fires once at the jump in kivy-time and not at all in croner.
+- `L` alone in day-of-week (Quartz: Saturday) is an error in kivy-time; write `6` or `SAT`.

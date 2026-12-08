@@ -1,22 +1,24 @@
 //! A client of a running server over its Unix socket: a write that is
 //! retried on transient errors, then a watch that survives reconnects.
 //!
-//! `LOOP_SOCKET=/run/loop/loop.sock cargo run -p loop-client --example client`
+//! `KIVY_TIME_SOCKET=/run/kivy-time/kivy-time.sock cargo run -p kivy-time-client --example client`
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use loop_client::loop_core::time::Nanos;
-use loop_client::loop_core::{Cursor, Filter, Op, Value};
-use loop_client::{Backoff, Client, Durability, Response, Resume};
+use kivy_time_client::kivy_time_core::time::Nanos;
+use kivy_time_client::kivy_time_core::{Cursor, Filter, Op, Value};
+use kivy_time_client::{Backoff, Client, Durability, Response, Resume};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let sock = PathBuf::from(std::env::var("LOOP_SOCKET").unwrap_or("/run/loop/loop.sock".into()));
-    let token = std::env::var("LOOP_TOKEN").ok();
-    let c =
-        loop_client::retry(Backoff::default(), || Client::connect(&sock, token.clone())).await?;
-    println!("connected to loop {}", c.welcome().server_version);
+    let sock = PathBuf::from(
+        std::env::var("KIVY_TIME_SOCKET").unwrap_or("/run/kivy-time/kivy-time.sock".into()),
+    );
+    let token = std::env::var("KIVY_TIME_TOKEN").ok();
+    let c = kivy_time_client::retry(Backoff::default(), || Client::connect(&sock, token.clone()))
+        .await?;
+    println!("connected to kivy-time {}", c.welcome().server_version);
 
     // Start watching first, so the event can't be missed.
     let mut w = Resume::new(

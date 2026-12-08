@@ -1,17 +1,17 @@
 # Architecture
 
-How loop is built, for contributors. The data model is in
+How kivy-time is built, for contributors. The data model is in
 [concepts.md](concepts.md), on-disk details in [durability.md](durability.md).
 
 ## Crates
 
 | Crate | Role |
 |---|---|
-| `loop-core` | Storage engine, time, schedules, scheduler, events and subscriptions. No networking. `Db` is usable on its own (`examples/rust/embedded.rs`). |
-| `loop-proto` | The Unix-socket wire protocol: frames, requests, responses, error codes ([protocol.md](protocol.md)). Reuses `loop-core`'s binary codec. |
-| `loop-server` | Configuration, logging, metrics, and the frontends: Unix socket, HTTP/SSE/WebSocket, RESP, webhooks and hooks. |
-| `loop-client` | Async Rust client over the socket ([sdk.md](sdk.md)). |
-| `loop-cli` | The `loop` binary: `serve` plus every client and admin command. |
+| `kivy-time-core` | Storage engine, time, schedules, scheduler, events and subscriptions. No networking. `Db` is usable on its own (`examples/rust/embedded.rs`). |
+| `kivy-time-proto` | The Unix-socket wire protocol: frames, requests, responses, error codes ([protocol.md](protocol.md)). Reuses `kivy-time-core`'s binary codec. |
+| `kivy-time-server` | Configuration, logging, metrics, and the frontends: Unix socket, HTTP/SSE/WebSocket, RESP, webhooks and hooks. |
+| `kivy-time-client` | Async Rust client over the socket ([sdk.md](sdk.md)). |
+| `kivy-time-cli` | The `kivy-time` binary: `serve` plus every client and admin command. |
 
 The workspace denies `unsafe`. System calls go through `rustix`.
 
@@ -20,14 +20,14 @@ The workspace denies `unsafe`. System calls go through `rustix`.
 ```mermaid
 flowchart LR
   subgraph clients
-    CLI[loop CLI / loop-client]
+    CLI[kivy-time CLI / kivy-time-client]
     H[HTTP / SSE / WS]
     R[Redis clients]
   end
   CLI -- Unix socket --> U[unix.rs]
   H --> HT[http/]
   R --> RE[resp/]
-  RE -- "LOOP.* via the HTTP router" --> HT
+  RE -- "KT.* via the HTTP router" --> HT
   U --> DB
   HT --> DB
   RE -- "SET/GET/Z*" --> DB
@@ -67,7 +67,7 @@ A data directory has `N` shards (`storage.shards`, fixed at creation).
 ## Life of a write
 
 1. **Frontend.** The frontend parses the request into `Op`s
-   (`loop-core/src/entry.rs`) and calls `Db::submit`. `submit` routes each op
+   (`kivy-time-core/src/entry.rs`) and calls `Db::submit`. `submit` routes each op
    to its shard (`Db::route`). While the process is over
    `limits.memory_budget_bytes`, `route` refuses ops that add data with
    `OVERLOADED`.
@@ -138,21 +138,21 @@ traits in `engine.rs`.
    own bounded queue.
 6. **Deliver.** Durable subscriptions read the retained log through
    `fetch`/`ack`. Webhooks and hook commands are durable subscriptions
-   driven by delivery tasks in `loop-server/src/webhooks/`.
+   driven by delivery tasks in `kivy-time-server/src/webhooks/`.
 
 A late fire pass (over `late_warn_threshold_us`) is logged.
 [tuning.md](tuning.md) covers CPU isolation and filesystem effects.
 
 ## Frontends
 
-All frontends run on one tokio runtime (threads named `loop-io`) in
-`loop serve` (`serve.rs`).
+All frontends run on one tokio runtime (threads named `kt-io`) in
+`kivy-time serve` (`serve.rs`).
 
 | Frontend | Code | Notes |
 |---|---|---|
 | Unix socket | `unix.rs` | Binary frames, pipelined requests, credit-based flow control for watches. Access by peer credentials, not tokens. |
 | HTTP | `http/` | axum. Bearer tokens with scopes, idempotency keys, SSE, WebSocket, OpenAPI (`docs/openapi.json` is generated and checked by a test). |
-| RESP | `resp/` | RESP2/RESP3. Plain Redis commands go straight to `Db`; pipelined `SET`/`LOOP.SET`/`LOOP.APPEND` are batched per pipeline. Other `LOOP.*` commands are turned into HTTP requests and run through the HTTP router in-process, so they share its auth, limits and timeouts. |
+| RESP | `resp/` | RESP2/RESP3. Plain Redis commands go straight to `Db`; pipelined `SET`/`KT.SET`/`KT.APPEND` are batched per pipeline. Other `KT.*` commands are turned into HTTP requests and run through the HTTP router in-process, so they share its auth, limits and timeouts. |
 | Webhooks, hooks | `webhooks/`, `hooks.rs` | Each endpoint or hook is a durable subscription. Delivery tasks POST signed requests (or run the command) and ack, nack or dead-letter. |
 
 Background tasks in `serve.rs` and `db.rs`:
@@ -166,14 +166,14 @@ Background tasks in `serve.rs` and `db.rs`:
 
 | Question | File |
 |---|---|
-| What an op does | `loop-core/src/engine.rs` (`write`, `put`, `fire`, `sweep`) |
+| What an op does | `kivy-time-core/src/engine.rs` (`write`, `put`, `fire`, `sweep`) |
 | Ops and their encoding | `entry.rs`, `codec.rs` |
 | WAL, flusher, stalls | `wal.rs` |
 | Recovery, snapshots | `store.rs`, `snapshot.rs` |
 | Scheduling math | `schedule/` |
 | Subscriptions | `subs.rs` |
-| Config keys and validation | `loop-server/src/config.rs` |
-| Every HTTP route | `loop-server/src/http/routes.rs` |
-| Every RESP command | `loop-server/src/resp/cmds.rs` |
+| Config keys and validation | `kivy-time-server/src/config.rs` |
+| Every HTTP route | `kivy-time-server/src/http/routes.rs` |
+| Every RESP command | `kivy-time-server/src/resp/cmds.rs` |
 
 Tests and tooling: [testing.md](testing.md).

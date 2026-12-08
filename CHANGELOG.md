@@ -8,3 +8,26 @@ HTTP API versions are stated per release ([docs/versioning.md](docs/versioning.m
 ## [Unreleased]
 
 First release in preparation: protocol 1, on-disk format 1, HTTP API v1.
+
+### Changed (BREAKING): the project is renamed from loop to kivy-time
+
+| What | Before | Now |
+|---|---|---|
+| Binary | `loop` | `kivy-time` |
+| Crates | `loop-core`, `loop-proto`, `loop-server`, `loop-client`, `loop-cli` | `kivy-time-*` |
+| Environment (config overrides, CLI, hook commands) | `LOOP_*` | `KIVY_TIME_*` |
+| Config | `~/.config/loop/loop.toml`, `/etc/loop/loop.toml`, `~/.config/loop/cli.toml` | `~/.config/kivy-time/kivy-time.toml`, `/etc/kivy-time/kivy-time.toml`, `~/.config/kivy-time/cli.toml` |
+| Default data, socket, log | `~/.local/share/loop`, `loop.sock`, `loop.log` | `~/.local/share/kivy-time`, `kivy-time.sock`, `kivy-time.log` |
+| RESP | `LOOP.*`, `loop:due:<key>`, `loop:due` / `loop:time` | `KT.*`, `kt:due:<key>`, `kt:due` / `kt:time` |
+| Webhook event type | `loop.due` | `kivy-time.due` |
+| Metrics, log targets | `loop_*`, `loop::access`, `loop::slow` | `kivy_time_*`, `kivy_time::access`, `kivy_time::slow` |
+| New tokens | `loop_…` | `kt_…` |
+| systemd units, packages, image | `loop.service`, `loop`, `ghcr.io/shutdown57/kv-time` | `kivy-time.service`, `kivy-time`, `ghcr.io/shutdown57/kivy-time` |
+
+To migrate:
+- move the config files to the new paths, or pass `-c`;
+- rename `LOOP_*` variables;
+- switch Redis clients to `KT.*` and webhook receivers to `kivy-time.due`;
+- switch dashboards and alerts to `kivy_time_*`.
+
+Data directories and access tokens need no change. Old WAL segments and snapshots (magic `LOOP`) are still read, and `loop_…` tokens are still accepted. A default data directory has to be moved from `~/.local/share/loop` to `~/.local/share/kivy-time`, or set `server.data_dir`.

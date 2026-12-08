@@ -1,7 +1,7 @@
 """HTTP API: a batch made safe to retry with an Idempotency-Key, a read,
 and the due event from the SSE stream.
 
-    LOOP_HTTP=http://127.0.0.1:7170 LOOP_TOKEN=... python3 http_sse.py
+    KIVY_TIME_HTTP=http://127.0.0.1:7170 KIVY_TIME_TOKEN=... python3 http_sse.py
 """
 import json
 import os
@@ -10,7 +10,7 @@ import urllib.request
 import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from loop_http import BASE, call, headers, key_path  # noqa: E402
+from kivy_time_http import BASE, call, headers, key_path  # noqa: E402
 
 KEY = "examples/python/report"
 

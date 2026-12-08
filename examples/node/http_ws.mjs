@@ -1,9 +1,9 @@
 // HTTP API from Node (no packages): a write, then the due event over a
 // WebSocket opened with a one-time ticket, as a browser would.
 //
-//   LOOP_HTTP=http://127.0.0.1:7170 LOOP_TOKEN=... node http_ws.mjs
-const BASE = process.env.LOOP_HTTP ?? "http://127.0.0.1:7170";
-const auth = process.env.LOOP_TOKEN ? { authorization: `Bearer ${process.env.LOOP_TOKEN}` } : {};
+//   KIVY_TIME_HTTP=http://127.0.0.1:7170 KIVY_TIME_TOKEN=... node http_ws.mjs
+const BASE = process.env.KIVY_TIME_HTTP ?? "http://127.0.0.1:7170";
+const auth = process.env.KIVY_TIME_TOKEN ? { authorization: `Bearer ${process.env.KIVY_TIME_TOKEN}` } : {};
 const KEY = "examples/node/report";
 
 async function call(method, path, body) {

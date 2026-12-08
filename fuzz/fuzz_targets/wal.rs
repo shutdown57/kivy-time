@@ -2,7 +2,7 @@
 //! (a fuzzer can't forge CRCs, so start behind them). Byte 0 is the op tag.
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use loop_core::codec::{Dec, op_tag, put_op_body};
+use kivy_time_core::codec::{Dec, op_tag, put_op_body};
 
 fuzz_target!(|data: &[u8]| {
     let Some((&tag, body)) = data.split_first() else {

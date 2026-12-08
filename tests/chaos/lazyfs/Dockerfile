@@ -1,5 +1,5 @@
 # LazyFS (FUSE; keeps unsynced writes in its own cache and can drop them,
-# like a power loss). Arch base: the host's glibc `loop` binary runs here.
+# like a power loss). Arch base: the host's glibc `kivy-time` binary runs here.
 FROM archlinux:latest
 RUN pacman -Syu --noconfirm --needed base-devel cmake fuse3 git python && pacman -Scc --noconfirm
 # CMake 4 refuses the bundled toml11's cmake_minimum_required < 3.5.

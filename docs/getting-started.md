@@ -11,8 +11,8 @@ ids in your output will differ.
 From a checkout (Rust 1.90 or newer):
 
 ```sh
-cargo install --locked --path crates/loop-cli
-loop --version
+cargo install --locked --path crates/kivy-time-cli
+kivy-time --version
 ```
 
 Packages, release binaries and Docker are in [install.md](install.md).
@@ -20,24 +20,24 @@ Packages, release binaries and Docker are in [install.md](install.md).
 ## 2. Start a server
 
 ```sh
-loop serve &
-loop health
+kivy-time serve &
+kivy-time health
 ```
 
 ```text
-ok (loop 0.0.0)
+ok (kivy-time 0.0.0)
 ```
 
-With no configuration, loop uses these defaults:
+With no configuration, kivy-time uses these defaults:
 
 | What | Where |
 |---|---|
-| data | `~/.local/share/loop` (`$XDG_DATA_HOME/loop`) |
-| Unix socket | `$XDG_RUNTIME_DIR/loop/loop.sock` |
+| data | `~/.local/share/kivy-time` (`$XDG_DATA_HOME/kivy-time`) |
+| Unix socket | `$XDG_RUNTIME_DIR/kivy-time/kivy-time.sock` |
 | HTTP API | `127.0.0.1:7170` |
 | Redis protocol | off (`[resp] listen`) |
 
-The data directory gets one shard per CPU. Every `loop` command except `serve`
+The data directory gets one shard per CPU. Every `kivy-time` command except `serve`
 talks to the server over the socket ([cli.md](cli.md)).
 
 ## 3. Schedule a key and read it back
@@ -45,8 +45,8 @@ talks to the server over the socket ([cli.md](cli.md)).
 A key maps to a time and, optionally, a typed value:
 
 ```sh
-loop set invoices/42 +10s --value-json '{"amount": 120}'
-loop get invoices/42
+kivy-time set invoices/42 +10s --value-json '{"amount": 120}'
+kivy-time get invoices/42
 ```
 
 ```text
@@ -57,7 +57,7 @@ invoices/42  2026-12-07T11:55:56.190723078Z  pending {"amount": 120}  (mod_rev 1
 `pending` means the entry will fire at its time. `-o json` shows the whole key:
 
 ```sh
-loop get invoices/42 -o json
+kivy-time get invoices/42 -o json
 ```
 
 ```json
@@ -71,8 +71,8 @@ seconds ([formats.md](formats.md)). Values are typed: `--int`, `--float`,
 ## 4. Watch keys fire
 
 ```sh
-loop set invoices/43 +2s --int 7
-loop watch 'invoices/*' --count 1
+kivy-time set invoices/43 +2s --int 7
+kivy-time watch 'invoices/*' --count 1
 ```
 
 ```text
@@ -85,7 +85,7 @@ replays the events the server still holds (the last hour by default), then
 follows new ones. To see what fires next:
 
 ```sh
-loop next -n 5
+kivy-time next -n 5
 ```
 
 ## 5. Repeat
@@ -94,9 +94,9 @@ A key can carry a schedule: `--every` for a fixed interval, `--schedule` for
 cron. The key always holds its next occurrence:
 
 ```sh
-loop set backup/nightly tomorrow --schedule '0 3 * * *'
-loop get backup/nightly
-loop set ping +1s --every 1d
+kivy-time set backup/nightly tomorrow --schedule '0 3 * * *'
+kivy-time get backup/nightly
+kivy-time set ping +1s --every 1d
 ```
 
 ```text
@@ -113,9 +113,9 @@ By default a key holds one entry, and `set` replaces it. A history key keeps
 many entries, trimmed by `--max-entries` and `--max-age`:
 
 ```sh
-loop set temp/office now --float 21.5 --history --max-age 7d
-loop append temp/office now --float 21.7
-loop history temp/office
+kivy-time set temp/office now --float 21.5 --history --max-age 7d
+kivy-time append temp/office now --float 21.7
+kivy-time history temp/office
 ```
 
 ```text
@@ -127,7 +127,7 @@ These entries are `silent`: they were written at a time already past, so
 they never fire. `append` to a single key fails with exit code 4:
 
 ```sh
-loop append invoices/42 now --int 1
+kivy-time append invoices/42 now --int 1
 ```
 
 ```text
@@ -142,10 +142,10 @@ A watch is best effort: a slow or disconnected watcher can miss events. A
 durable subscription keeps every matching event until a consumer acks it:
 
 ```sh
-loop subs create billing --prefix invoices/
-loop set invoices/44 +1s --int 3
+kivy-time subs create billing --prefix invoices/
+kivy-time set invoices/44 +1s --int 3
 sleep 2
-loop subs fetch billing --consumer worker-1 -o json
+kivy-time subs fetch billing --consumer worker-1 -o json
 ```
 
 ```json
@@ -153,8 +153,8 @@ loop subs fetch billing --consumer worker-1 -o json
 ```
 
 ```sh
-loop ack billing 7-6-0
-loop subs info billing
+kivy-time ack billing 7-6-0
+kivy-time subs info billing
 ```
 
 ```text
@@ -164,7 +164,7 @@ billing  pending 0  in flight 0  dlq 0
 
 An event that is not acked within `--ack-wait` (default 30 s) is delivered
 again. After `--max-deliveries` (default 5) it moves to the dead-letter queue
-(`loop subs dlq billing`). From the CLI, a new subscription starts with events
+(`kivy-time subs dlq billing`). From the CLI, a new subscription starts with events
 that fire after it is created. See [events.md](events.md).
 
 ## 8. The same data over HTTP
@@ -212,12 +212,12 @@ tokens. [http.md](http.md) covers auth, every route and WebSockets.
 Turn the RESP listener on (here on port 6380):
 
 ```sh
-loop serve --set 'resp.listen="127.0.0.1:6380"' &
+kivy-time serve --set 'resp.listen="127.0.0.1:6380"' &
 redis-cli -p 6380
 ```
 
 ```text
-127.0.0.1:6380> LOOP.SET invoices/50 +1h VALUE 120 TYPE int
+127.0.0.1:6380> KT.SET invoices/50 +1h VALUE 120 TYPE int
 1) "entry_id"
 2) "1796648190283416196:0"
 3) "rev"
@@ -228,8 +228,8 @@ redis-cli -p 6380
 "2026-12-07T12:56:30.283416196Z"
 ```
 
-Plain Redis commands see each key as a string holding its time. `LOOP.*`
-commands use the full model, and `SUBSCRIBE loop:due:<key>` delivers events
+Plain Redis commands see each key as a string holding its time. `KT.*`
+commands use the full model, and `SUBSCRIBE kt:due:<key>` delivers events
 ([resp.md](resp.md)).
 
 ## Next steps

@@ -1,7 +1,7 @@
 # Security
 
 Report a vulnerability privately through GitHub's
-[private vulnerability reporting](https://github.com/shutdown57/kv-time/security/advisories/new),
+[private vulnerability reporting](https://github.com/shutdown57/kivy-time/security/advisories/new),
 not in a public issue. Expect an answer within a week.
 
 Supported: the latest release. Before 1.0, fixes go into the next release

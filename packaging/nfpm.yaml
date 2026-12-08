@@ -1,34 +1,34 @@
 # .deb and .rpm from a release build:
-#   cargo build --release -p loop-cli && target/release/loop man --dir target/man
-#   for s in bash zsh fish; do target/release/loop completions $s > target/loop.$s; done
+#   cargo build --release -p kivy-time-cli && target/release/kivy-time man --dir target/man
+#   for s in bash zsh fish; do target/release/kivy-time completions $s > target/kivy-time.$s; done
 #   VERSION=0.1.0 ARCH=amd64 nfpm pkg -f packaging/nfpm.yaml -p deb -t target/
-name: loop
+name: kivy-time
 arch: ${ARCH}
 platform: linux
 version: ${VERSION}
-maintainer: loop developers
+maintainer: kivy-time developers
 description: Time-keyed store and scheduler
-homepage: https://github.com/shutdown57/kv-time
+homepage: https://github.com/shutdown57/kivy-time
 license: MIT OR Apache-2.0
 contents:
-  - src: target/release/loop
-    dst: /usr/bin/loop
-  - src: packaging/systemd/loop.service
-    dst: /usr/lib/systemd/system/loop.service
-  - src: packaging/systemd/loop-user.service
-    dst: /usr/lib/systemd/user/loop.service
+  - src: target/release/kivy-time
+    dst: /usr/bin/kivy-time
+  - src: packaging/systemd/kivy-time.service
+    dst: /usr/lib/systemd/system/kivy-time.service
+  - src: packaging/systemd/kivy-time-user.service
+    dst: /usr/lib/systemd/user/kivy-time.service
   - src: target/man/*.1
     dst: /usr/share/man/man1/
-  - src: target/loop.bash
-    dst: /usr/share/bash-completion/completions/loop
-  - src: target/loop.zsh
-    dst: /usr/share/zsh/vendor-completions/_loop
-  - src: target/loop.fish
-    dst: /usr/share/fish/vendor_completions.d/loop.fish
+  - src: target/kivy-time.bash
+    dst: /usr/share/bash-completion/completions/kivy-time
+  - src: target/kivy-time.zsh
+    dst: /usr/share/zsh/vendor-completions/_kivy-time
+  - src: target/kivy-time.fish
+    dst: /usr/share/fish/vendor_completions.d/kivy-time.fish
   - src: LICENSE-MIT
-    dst: /usr/share/doc/loop/LICENSE-MIT
+    dst: /usr/share/doc/kivy-time/LICENSE-MIT
   - src: LICENSE-APACHE
-    dst: /usr/share/doc/loop/LICENSE-APACHE
-  - dst: /etc/loop
+    dst: /usr/share/doc/kivy-time/LICENSE-APACHE
+  - dst: /etc/kivy-time
     type: dir
     file_info: { mode: 0755 }

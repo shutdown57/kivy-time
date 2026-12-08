@@ -43,12 +43,12 @@ jobs:
       # The container's own health check must pass before the image counts.
       - name: health check
         run: |
-          docker run -d --name loop ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+          docker run -d --name kivy-time ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
           for _ in $(seq 60); do
-            [ "$(docker inspect -f '{{.State.Health.Status}}' loop)" = healthy ] && exit 0
+            [ "$(docker inspect -f '{{.State.Health.Status}}' kivy-time)" = healthy ] && exit 0
             sleep 2
           done
-          docker logs loop; exit 1
+          docker logs kivy-time; exit 1
       - run: |
           mkdir -p /tmp/digests
           d='${{ steps.build.outputs.digest }}'

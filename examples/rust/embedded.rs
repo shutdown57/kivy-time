@@ -1,11 +1,11 @@
-//! loop inside your own process: no server, no socket.
+//! kivy-time inside your own process: no server, no socket.
 //!
-//! `cargo run -p loop-client --example embedded`
+//! `cargo run -p kivy-time-client --example embedded`
 
 use std::time::Duration;
 
-use loop_client::loop_core::time::Nanos;
-use loop_client::loop_core::{
+use kivy_time_client::kivy_time_core::time::Nanos;
+use kivy_time_client::kivy_time_core::{
     Db, DbConfig, Delivery, DurabilityMode, Filter, Op, Overflow, SchedulerConfig, Value,
 };
 

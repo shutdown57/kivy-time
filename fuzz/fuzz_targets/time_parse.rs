@@ -1,7 +1,7 @@
 //! Time input (`+10m`, RFC 3339, epochs with units, civil times in a zone).
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use loop_core::time::{Nanos, ParseOpts, parse};
+use kivy_time_core::time::{Nanos, ParseOpts, parse};
 
 fuzz_target!(|data: &[u8]| {
     let Ok(s) = std::str::from_utf8(data) else {
