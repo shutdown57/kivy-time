@@ -1656,7 +1656,7 @@ dependencies = [
  "io-uring",
  "jiff",
  "proptest",
- "quick_cache",
+ "quick_cache 0.7.0",
  "rustix",
  "serde",
  "serde_json",
@@ -1810,7 +1810,7 @@ dependencies = [
  "interval-heap",
  "log",
  "lz4_flex",
- "quick_cache",
+ "quick_cache 0.6.24",
  "rustc-hash",
  "self_cell",
  "sfa",
@@ -2224,9 +2224,19 @@ version = "0.6.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9c6658afe513a3b484e3abfdaa0d03ef3c0bbf017542c178dd55f94eb3051f9"
 dependencies = [
- "ahash",
  "equivalent",
  "hashbrown 0.16.1",
+]
+
+[[package]]
+name = "quick_cache"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "403c1a912fec895cafb223201e368234842acb9220aaf08ab042ae89ba5f135c"
+dependencies = [
+ "equivalent",
+ "foldhash",
+ "hashbrown 0.17.2",
  "parking_lot",
 ]
 

@@ -14,7 +14,7 @@ repository = "https://github.com/shutdown57/kivy-time"
 stateright = { version = "0.31", default-features = false }
 mimalloc = { version = "0.1", default-features = false }
 io-uring = "0.7"
-quick_cache = "0.6"
+quick_cache = "0.7"
 fjall = { version = "3.1", default-features = false, features = ["lz4"] }
 jiff = { version = "1.1", features = ["tzdb-bundle-always"] }
 thiserror = "2"
