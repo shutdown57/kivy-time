@@ -407,7 +407,10 @@ async fn request_id(State(st): State<St>, req: Request, next: Next) -> Response 
         .is_some_and(|v| v.as_bytes().starts_with(b"text/event-stream"))
         || resp.status() == axum::http::StatusCode::SWITCHING_PROTOCOLS;
     // A long poll's wait is deliberate: only the rest counts.
-    let waited = resp.extensions().get::<Waited>().map_or(Duration::ZERO, |w| w.0);
+    let waited = resp
+        .extensions()
+        .get::<Waited>()
+        .map_or(Duration::ZERO, |w| w.0);
     let busy = took.saturating_sub(waited);
     if let Some(slow) = st.slow_op
         && busy >= slow

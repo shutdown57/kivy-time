@@ -10,7 +10,12 @@ const BIN: &str = env!("CARGO_BIN_EXE_kivy-time");
 /// would point config, data and socket lookups outside the test dir.
 fn kt() -> Command {
     let mut c = Command::new(BIN);
-    for v in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"] {
+    for v in [
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR",
+    ] {
         c.env_remove(v);
     }
     c
@@ -607,7 +612,10 @@ fn access_and_slow_request_logs() {
     // The access log has the whole time; the wait is not slowness.
     assert!(
         has("kivy_time::access", &|v| v["path"] == "/v1/subs/s/read"
-            && v["us"].as_str().and_then(|us| us.parse::<u64>().ok()).is_some_and(|us| us >= 300_000)),
+            && v["us"]
+                .as_str()
+                .and_then(|us| us.parse::<u64>().ok())
+                .is_some_and(|us| us >= 300_000)),
         "{log}"
     );
     assert!(

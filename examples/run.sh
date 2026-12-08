@@ -68,8 +68,10 @@ run() { # name, needed command, command...
   fi
 }
 export PATH="$PWD/target/debug:$PATH"
-run rust/embedded cargo  cargo run -q -p kivy-time-client --example embedded
-run rust/client   cargo  cargo run -q -p kivy-time-client --example client
+# The binaries built above: `cargo run -p` alone resolves other features and
+# would rebuild inside the 30 s timeout.
+run rust/embedded cargo  target/debug/examples/embedded
+run rust/client   cargo  target/debug/examples/client
 run python/http_sse python3 python3 -I examples/python/http_sse.py
 run python/resp     python3 python3 -I examples/python/resp_sub.py
 run python/webhook  python3 python3 -I examples/python/webhook_receiver.py

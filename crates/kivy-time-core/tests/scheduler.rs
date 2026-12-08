@@ -209,11 +209,12 @@ fn burst_same_nanosecond() {
     let dir = tempfile::tempdir().unwrap();
     let (db, _) = Db::open(dir.path(), 4, &cfg(Some(SchedulerConfig::default()))).unwrap();
     let mut sub = db.subscribe(Filter::Prefix("".into()), n + 1, Overflow::Disconnect);
-    // fjall writes are slower in debug builds: more lead time.
+    // Every write must land before the due time. Debug builds on shared CI
+    // runners (and under coverage) need far more than a local run; fjall more.
     let lead = if engine() == kivy_time_core::Engine::Fjall {
-        6000
+        20_000
     } else {
-        1500
+        8000
     };
     let t = Nanos::now().0 + lead * MS;
     write(&db, (0..n).map(|i| set(&format!("k{i}"), t)).collect());
