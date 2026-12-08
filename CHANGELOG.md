@@ -7,6 +7,16 @@ HTTP API versions are stated per release ([docs/versioning.md](docs/versioning.m
 
 ## [Unreleased]
 
+## [0.0.0](https://github.com/shutdown57/kivy-time/releases/tag/v0.0.0) - 2026-12-08
+
+### Fixed
+
+- rename follow-ups and doc corrections
+
+### Other
+
+- [**breaking**] rename the project from loop to kivy-time
+
 First release in preparation: protocol 1, on-disk format 1, HTTP API v1.
 
 ### Changed (BREAKING): the project is renamed from loop to kivy-time
