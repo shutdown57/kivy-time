@@ -115,8 +115,9 @@ set, kivy-time logs a warning and continues.
 
 ## Checking a data directory
 
-`kivy-time admin verify [--data-dir DIR]` checks every snapshot and WAL checksum
-without changing anything. On a fjall directory it opens every shard and
+`kivy-time admin verify [--data-dir DIR]` checks every snapshot and WAL checksum.
+It changes no data; like any open, it finishes an interrupted reshard and
+records `last_writer_version` in `MANIFEST`. On a fjall directory it opens every shard and
 reads back every key record and index entry (fjall checks block checksums),
 and compares the key count with the shard's own. The server must be stopped (it takes `LOCK`).
 `WARN` lines are things the next start repairs (a torn tail); `ERROR` lines
@@ -200,7 +201,7 @@ Feature flags, as in ext4:
   read-only mode, so an unknown `ro_compat` feature also refuses to start.
 - `incompat`: an older build must refuse.
 
-A build refuses a directory or backup with a newer `format_version` or an unknown incompatible feature, and names the version that last wrote it (`last_writer_version`, updated on each start). No feature flags are defined yet. `tests/fixtures/v1/` is a data directory written in format 1 (snapshot, value log, WAL to replay); every build must open it with the same content. When the format changes, the old fixture stays and a new one is added.
+A build refuses a directory or backup with a newer `format_version` or an unknown incompatible feature, and names the version that last wrote it (`last_writer_version`, updated whenever a build opens the directory). No feature flags are defined yet. `crates/kivy-time-core/tests/fixtures/v1/` is a data directory written in format 1 (snapshot, value log, WAL to replay); every build must open it with the same content. When the format changes, the old fixture stays and a new one is added.
 
 ## The fjall engine
 

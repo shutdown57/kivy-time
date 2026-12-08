@@ -215,3 +215,22 @@ fn every_key_documented() {
         );
     }
 }
+
+#[test]
+fn old_prefix_variables_are_reported() {
+    let e = env(&[
+        ("LOOP_HTTP_LISTEN", "0.0.0.0:1"),
+        ("LOOP_TOKEN", "x"),
+        ("KIVY_TIME_TOKEN", "y"),
+        ("LOOPBACK", "z"),
+    ]);
+    assert_eq!(
+        kivy_time_server::config::old_env_vars(&e),
+        ["LOOP_HTTP_LISTEN", "LOOP_TOKEN"]
+    );
+    // Not read: the default stays.
+    assert_eq!(
+        load(None, &e, &[]).unwrap().http.listen,
+        Config::default().http.listen
+    );
+}

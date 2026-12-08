@@ -757,6 +757,7 @@ fn tickets_for_browsers() {
         .as_str()
         .unwrap()
         .to_owned();
+    assert!(t.starts_with("ktt_"), "{t}");
     // A ticket works once, on stream routes only, with the token's scopes.
     s.get(&format!("/v1/keys?ticket={t}"))
         .problem(401, "UNAUTHENTICATED");

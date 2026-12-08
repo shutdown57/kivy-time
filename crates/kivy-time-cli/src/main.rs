@@ -27,7 +27,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Run the server (until SIGTERM / SIGINT; SIGHUP reloads the log filter and tokens).
+    /// Run the server (until SIGTERM / SIGINT; SIGHUP reloads the log filter, tokens and HTTPS certificates).
     Serve {
         #[command(flatten)]
         src: SourceArgs,
@@ -67,8 +67,8 @@ enum Cmd {
         #[arg(long)]
         dir: Option<PathBuf>,
     },
-    /// Maintenance: `verify` and `reshard` work on a stopped server's data
-    /// directory; the others ask the running server.
+    /// Maintenance: `verify`, `restore` and `reshard` work on a stopped
+    /// server's data directory; the others ask the running server.
     Admin {
         #[command(subcommand)]
         cmd: AdminCmd,
@@ -141,7 +141,7 @@ enum AdminCmd {
     /// Check snapshots and WAL checksums without changing anything.
     /// Exit code 1 when an error is found.
     Verify {
-        /// Data directory. Default: storage.data_dir from the config.
+        /// Data directory. Default: server.data_dir from the config.
         #[arg(long)]
         data_dir: Option<PathBuf>,
         #[command(flatten)]
@@ -152,7 +152,7 @@ enum AdminCmd {
     Restore {
         /// The backup directory (from `kivy-time admin backup`).
         backup: PathBuf,
-        /// New data directory; must not exist. Default: storage.data_dir from the config.
+        /// New data directory; must not exist. Default: server.data_dir from the config.
         #[arg(long)]
         data_dir: Option<PathBuf>,
         /// Engine to restore into (memory or fjall). Default: the backup's.
@@ -166,7 +166,7 @@ enum AdminCmd {
         /// New shard count.
         #[arg(long)]
         shards: u16,
-        /// Data directory. Default: storage.data_dir from the config.
+        /// Data directory. Default: server.data_dir from the config.
         #[arg(long)]
         data_dir: Option<PathBuf>,
         #[command(flatten)]
@@ -247,6 +247,13 @@ fn main() -> ExitCode {
     clap_complete::CompleteEnv::with_factory(Cli::command).complete();
     let cli = Cli::parse();
     let env: Env = std::env::vars().collect();
+    let old = kivy_time_server::config::old_env_vars(&env);
+    if !old.is_empty() {
+        eprintln!(
+            "warning: ignored {} (loop was renamed kivy-time: use KIVY_TIME_*)",
+            old.join(", ")
+        );
+    }
     match run(cli, &env) {
         Ok(()) => ExitCode::SUCCESS,
         // `kivy-time man | head`: the reader went away; not an error. A broken
@@ -379,8 +386,9 @@ fn run(cli: Cli, env: &Env) -> anyhow::Result<()> {
                     .store;
             let engine = engine
                 .map(|e| {
-                    kivy_time_core::Engine::from_name(&e)
-                        .ok_or_else(|| anyhow::anyhow!("unknown engine {e:?} (memory, fjall)"))
+                    kivy_time_core::Engine::from_name(&e).ok_or_else(|| {
+                        client::Usage(format!("unknown engine {e:?} (memory, fjall)"))
+                    })
                 })
                 .transpose()?;
             let i = kivy_time_core::backup::restore(&backup, &dir, engine, &store)?;
@@ -532,7 +540,9 @@ struct CronInputError(String);
 
 fn zone(tz: Option<&str>) -> anyhow::Result<TimeZone> {
     Ok(match tz {
-        Some(name) => TimeZone::get(name)?,
+        Some(name) => {
+            TimeZone::get(name).map_err(|e| client::Usage(format!("--tz {name:?}: {e}")))?
+        }
         None => TimeZone::system(),
     })
 }

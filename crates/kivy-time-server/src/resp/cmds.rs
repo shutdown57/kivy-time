@@ -970,7 +970,7 @@ async fn dispatch(c: &mut Conn, name: &str, a: &[Vec<u8>], w: &mut W) -> R<Flow>
             let keys = visible_keys(&st, c.principal()?);
             let up = st.started.elapsed().as_secs();
             let text = format!(
-                "# Server\r\nredis_version:7.4.0\r\nloop_version:{}\r\nredis_mode:standalone\r\nuptime_in_seconds:{up}\r\n\r\n# Clients\r\nconnected_clients:{}\r\n\r\n# Memory\r\nused_memory:0\r\n\r\n# Persistence\r\nloading:0\r\n\r\n# Keyspace\r\ndb0:keys={},expires=0\r\n",
+                "# Server\r\nredis_version:7.4.0\r\nkivy_time_version:{}\r\nredis_mode:standalone\r\nuptime_in_seconds:{up}\r\n\r\n# Clients\r\nconnected_clients:{}\r\n\r\n# Memory\r\nused_memory:0\r\n\r\n# Persistence\r\nloading:0\r\n\r\n# Keyspace\r\ndb0:keys={},expires=0\r\n",
                 env!("CARGO_PKG_VERSION"),
                 CLIENTS.load(Ordering::Relaxed),
                 keys

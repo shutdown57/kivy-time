@@ -29,7 +29,7 @@ Make a secret with `echo "whsec_$(openssl rand -base64 32)"`.
 
 ### Requests
 
-Each event is one `POST` with a JSON body. `data` is the event, as in `/v1/watch`:
+Each event is one `POST` with a JSON body. `data` is the event, as in `/v1/watch`; `timestamp` is when it fired (`fired_at`). The send time is the `webhook-timestamp` header.
 
 ```json
 {"type": "kivy-time.due", "timestamp": "2026-12-10T15:00:00.012Z",
@@ -145,7 +145,7 @@ timeout_secs = 10
 max_concurrency = 2
 ```
 
-Each event runs the command once.
+Each event runs the command once. Defaults: `timeout_secs` 30, `max_concurrency` 1, `max_attempts` 5; each must be at least 1.
 
 - **Shell:** none; `command` is the argv.
 - **stdin:** the event JSON on one line (the same shape as `data` above).

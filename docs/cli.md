@@ -37,7 +37,10 @@ Times are read as in [formats.md](formats.md), durations as in
 
 ## Global flags
 
-Every command takes these:
+Every command accepts these; the profile, `-o`, `--socket`, `--token-file` and
+`--timeout` matter only for commands that talk to the server (`time`, `cron`,
+`config`, `token` and `man` ignore them; `time` and `cron explain` take their
+own `--tz` and `--time-format`):
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -46,7 +49,7 @@ Every command takes these:
 | `--time-format F` | `rfc3339` | How times are printed. Any output format in [formats.md](formats.md#output---time-format) |
 | `--tz ZONE` | the system zone | IANA zone for time input and output, and for schedules |
 | `--socket PATH` | see [Connecting](#connecting) | Server socket |
-| `--token-file PATH` | `$KIVY_TIME_TOKEN` | File holding an access token |
+| `--token-file PATH` | none (or the token itself in `$KIVY_TIME_TOKEN`) | File holding an access token |
 | `--timeout D` | `30s` | Gives up on the whole command after this long. `watch` is not limited |
 
 `serve`, `config show` and `admin verify` / `restore` / `reshard` also take:
@@ -97,7 +100,8 @@ timeout = "5s"
   Unknown keys are an error.
 - `~` at the start of `socket` and `token_file` is the home directory.
 - A missing file is the same as an empty one. Naming a profile that is not in
-  it is an error (exit 2). A missing `default` profile is not.
+  it is an error (exit 2). A missing `default` profile is not, unless it is
+named with `--profile default` or `KIVY_TIME_PROFILE=default`.
 
 ## Output
 
@@ -137,6 +141,9 @@ most `[limits] value_max_bytes` (1 MiB).
 TIME is optional for `set`, `append` and `cas`: without it the entry is at now
 (the CLI's clock). An entry whose time is already past is stored silently: it
 is not pending and never fires. `--fire` makes it fire at once instead.
+
+A time starting with `-` (`-2h`) reads as a flag. Write `2h ago`, attach it
+to its flag (`--from=-2h`), or put it after `--` (`kivy-time set k -- -2h`).
 
 ### `set`
 

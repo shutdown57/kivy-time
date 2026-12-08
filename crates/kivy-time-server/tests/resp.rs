@@ -165,6 +165,7 @@ fn handshake_and_compat_commands() {
     let info = c.cmd(&["INFO"]);
     assert!(
         info.contains("redis_version:")
+            && info.contains("kivy_time_version:")
             && info.contains("loading:0")
             && info.contains("# Keyspace"),
         "{info}"

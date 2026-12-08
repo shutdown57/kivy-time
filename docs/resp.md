@@ -95,6 +95,8 @@ In `KT.SET`, `KT.APPEND` and `KT.CAS` the time may be left out: when the argumen
 | `KT.SUB.INFO name`, `KT.SUB.LIST` | The config with counts; `{items}` |
 | `KT.SUB.DEL name` | `1`, or `0` when missing |
 
+Example: [examples/python/resp_sub.py](../examples/python/resp_sub.py) (create, read, ack).
+
 Event ids are `shard-rev-idx` ([events.md](events.md#due-events)).
 
 ## Redis commands
@@ -125,7 +127,7 @@ The sorted sets `kt:due` and `kt:time` (the same set) hold every key, scored by 
 ## Pub/sub
 
 - **Channels:** `SUBSCRIBE kt:due:<key>` receives that key's due events; `PSUBSCRIBE kt:due:<prefix>*` receives a prefix's (only a trailing `*`). `UNSUBSCRIBE` / `PUNSUBSCRIBE` with no arguments leave every channel or pattern.
-- **Messages:** the payload is the event JSON, with times as RFC 3339 UTC (there is no `TIMEFORMAT` for pub/sub). Delivery is best effort, like the plain watch: there is no replay. Use a durable subscription when every event matters. Example: [examples/python/resp_sub.py](../examples/python/resp_sub.py).
+- **Messages:** the payload is the event JSON, with times as RFC 3339 UTC (there is no `TIMEFORMAT` for pub/sub). Delivery is best effort, like the plain watch: there is no replay. Use a durable subscription when every event matters.
 - **Restriction:** under RESP2, a subscribed connection may only send `(P)SUBSCRIBE`, `(P)UNSUBSCRIBE`, `PING`, `QUIT` and `RESET`, as in Redis. Under RESP3 every command works.
 - **Slow subscribers:** a subscriber that falls more than `[events] subscriber_queue` events behind is disconnected, like Redis's `client-output-buffer-limit pubsub`.
 
@@ -136,7 +138,7 @@ The sorted sets `kt:due` and `kt:time` (the same set) hold every key, scored by 
 | `HELLO [2\|3] [AUTH u p] [SETNAME n]` | Replies `server=kivy-time`, `version`, `proto`, `id`, `mode=standalone`, `role=master`, `modules=[]` |
 | `AUTH`, `PING`, `ECHO`, `QUIT`, `RESET`, `SELECT 0`, `TIME` | As in Redis (`SELECT` takes only `0`) |
 | `CLIENT SETINFO\|SETNAME\|GETNAME\|ID\|INFO` | `SETINFO` is accepted, so clients that send it on connect work (redis-py, go-redis) |
-| `INFO` | `redis_version:7.4.0`, `loading:0`, and the server, clients, memory, persistence and keyspace sections. The keyspace counts only keys the login can read |
+| `INFO` | `redis_version:7.4.0`, `kivy_time_version`, `loading:0`, and the server, clients, memory, persistence and keyspace sections. The keyspace counts only keys the login can read |
 | `COMMAND`, `COMMAND COUNT\|LIST\|INFO\|DOCS` | `DOCS` replies empty, and `redis-cli` falls back to plain completion |
 | `CONFIG GET` | Always empty: `kivy-time` is configured with its own file |
 | Transactions, Lua, streams, other data types, cluster, replication | Not supported. They get `-ERR unknown command`. |

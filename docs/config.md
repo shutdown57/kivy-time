@@ -49,7 +49,7 @@ KIVY_TIME_DURABILITY_DEFAULT=group kivy-time serve
 An invalid config stops `kivy-time serve` before it opens anything, and the CLI
 exits with status 2. The message names the setting.
 
-Durations and sizes are plain integers, with the unit in the key name (`_ms`, `_us`, `_secs`, `_bytes`).
+Durations and sizes are plain integers, with the unit in the key name (`_ms`, `_us`, `_secs`, `_bytes`). The exception is `webhooks.retry_schedule`, a list of duration strings (`["1s", "5s"]`).
 
 ## [server]
 

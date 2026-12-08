@@ -15,7 +15,7 @@ Routes live under `/v1`.
 
 ## Auth
 
-`Authorization: Bearer kivy_time_...`. Create tokens with `kivy-time token create` and list them in `[[auth.tokens]]`.
+`Authorization: Bearer kt_...`. Create tokens with `kivy-time token create` and list them in `[[auth.tokens]]`. A token is `kt_` plus 36 base62 characters; tokens made before the project was renamed (`loop_...`) still work.
 
 - **Without tokens:** no header is needed, which the server allows only on a loopback address.
 - **Scopes:**
@@ -34,7 +34,7 @@ Routes live under `/v1`.
 ### Browsers
 
 - **CORS:** list the page origins in `[http] allowed_origins` (`"*"` allows any). Preflights are answered, and the headers the API uses (`ETag`, `Link`, `Retry-After`, `X-Request-Id`, `Idempotent-Replayed`) are exposed.
-- **Tickets:** `EventSource` and `WebSocket` can't send an `Authorization` header. `POST /v1/tickets` (with the token) returns `201 {"ticket": "lt_…", "expires_in_secs": 30}`.
+- **Tickets:** `EventSource` and `WebSocket` can't send an `Authorization` header. `POST /v1/tickets` (with the token) returns `201 {"ticket": "ktt_…", "expires_in_secs": 30}`.
   - Pass it as `?ticket=` on a `GET` of `/v1/watch`, `/v1/ws` or `/v1/subs/{name}/events`, without an `Authorization` header (a request with the header ignores the ticket). It is accepted nowhere else.
   - A ticket works once, carries the token's scopes, and expires after `ticket_ttl_secs`. An unknown, used or expired one is `401 WRONG_CREDENTIALS`.
   - Redeeming a ticket does not count against the token's rate limit.
@@ -95,7 +95,7 @@ parameters; the last two default to `[time] key_format` (`rfc3339:9`) and
 
 ```sh
 curl -X POST 'localhost:7170/v1/keys?prefix=temp/' -H 'content-type: application/json' -d '{"value": 21.5}'
-# {"key":"temp/2026-12-07T09:51:03.123456789Z","rev":7,"seq":0,"entry_id":"1796636463123456789:0"}
+# {"key":"temp/2026-12-07T09:51:03.123456789Z","rev":7,"seq":0,"entry_id":"1796637063123456789:0"}
 ```
 
 - **Never overwrites.** The write is create-only. If the key exists, the

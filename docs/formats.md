@@ -40,7 +40,7 @@ Rules:
 | `local` | `2026-12-06 10:30:00 +03:30 +0330` (in `--tz`) |
 | `strftime:<pattern>` | `strftime:%Y/%m/%d` → `2026/12/06` |
 | `tai`, `gps` | seconds, up to 9 fraction digits |
-| `gps-week` | `2448,0` (week,second-of-week; from 1980-01-06 only) |
+| `gps-week` | `2448,25218` (week,second-of-week; from 1980-01-06 only) |
 | `jd`, `mjd`, `jd:tt`, `mjd:tt` | days, up to 15 fraction digits (86.4 ps), from integer nanoseconds and never through `f64` |
 | `relative` | `in 1h 2m 3s`, `72h ago`, `now` |
 | `all` | every format above |

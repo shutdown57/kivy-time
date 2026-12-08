@@ -133,7 +133,7 @@ impl App {
     /// A single-use ticket for `p` (browsers can't send headers with
     /// `EventSource` / `WebSocket`).
     fn ticket(&self, p: Principal) -> String {
-        let id = format!("lt_{}", crate::tokens::random(32));
+        let id = format!("ktt_{}", crate::tokens::random(32));
         let mut g = self.tickets.lock().expect("tickets");
         let now = Instant::now();
         g.retain(|_, (_, exp)| *exp > now);
@@ -187,7 +187,7 @@ fn finish(mut doc: utoipa::openapi::OpenApi) -> utoipa::openapi::OpenApi {
         SecurityScheme::Http(
             HttpBuilder::new()
                 .scheme(HttpAuthScheme::Bearer)
-                .description(Some("`kivy_time_...` token (`kivy-time token create`)"))
+                .description(Some("`kt_...` token (`kivy-time token create`)"))
                 .build(),
         ),
     );

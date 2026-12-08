@@ -866,6 +866,19 @@ fn merge(base: &mut Table, over: Table) {
     }
 }
 
+/// Set variables with the prefix from before the project was renamed
+/// (`LOOP_*`), which nothing reads any more: worth a warning.
+#[must_use]
+pub fn old_env_vars(env: &Env) -> Vec<&str> {
+    let mut v: Vec<&str> = env
+        .keys()
+        .map(String::as_str)
+        .filter(|k| k.starts_with("LOOP_"))
+        .collect();
+    v.sort_unstable();
+    v
+}
+
 /// `KIVY_TIME_LOG_FILE_DIR` → `("log", "file_dir")`. Variables whose second part
 /// is not a config section (e.g. `KIVY_TIME_TOKEN`) are not config and are skipped.
 fn env_key(var: &str) -> Option<(&'static str, String)> {

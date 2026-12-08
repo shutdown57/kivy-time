@@ -19,8 +19,8 @@ occurrence is the first one strictly after the previous.
 
 ## Text form
 
-Clients send a schedule as text, plus an IANA zone: the CLI's `--tz` (default
-the system zone), HTTP's `tz` (default `[time] default_tz`). Both are stored
+Clients send a schedule as text, plus an IANA zone: the CLI's `--tz` (else the profile's `tz`,
+else the system zone, else UTC), HTTP's `tz` (default `[time] default_tz`). Both are stored
 with the entry.
 
 | Text | Schedule | Rules |

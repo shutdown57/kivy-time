@@ -19,6 +19,7 @@ How kivy-time defends each surface, mapped to the OWASP API Security Top 10
 - **Tokens:**
   - Only the sha256 of each token is stored. A request's token is hashed, then compared in constant time against every configured hash, so timing reveals neither which token matched nor how much of one.
   - Tokens carry a checksum, so malformed ones are rejected before hashing.
+  - A token is `kt_` plus 36 base62 characters, the last 6 a crc32c checksum, so typos and leaked tokens are easy to spot. Tokens made before the rename (`loop_...`) are still accepted.
   - Scopes are `read` / `write` / `admin`, each optionally limited to a key prefix.
   - Per-token rate limits (`rate_per_sec`, `burst`).
   - Browsers get one-time tickets (`POST /v1/tickets`, 30 s) for WebSocket and SSE, so long-lived tokens never go into URLs.

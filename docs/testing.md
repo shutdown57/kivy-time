@@ -12,7 +12,7 @@ just test        # tests only
 
 | Recipe | Runs |
 |---|---|
-| `just lint` | `cargo fmt --check`; `cargo clippy` (pedantic, `-D warnings`) on the workspace and on `kivy-time-core` with `failpoints` |
+| `just lint` | `cargo fmt --check`; `cargo clippy` (pedantic, `-D warnings`) on the workspace and on `kivy-time-core` with `failpoints`; rustdoc with `-D warnings` on `kivy-time-client` and `kivy-time-proto` |
 | `just test` | `cargo nextest run --workspace`, doc tests, the failpoint suites (`store_failpoints`, `wal_warnings`) |
 | `just deny` | `cargo deny check` (licenses, advisories, sources; `deny.toml`) |
 | `just hygiene` | `typos`, `cargo shear` (unused dependencies) |
@@ -62,8 +62,10 @@ Needs `cargo-nextest`, `cargo-deny`, `typos-cli` and `cargo-shear`.
 | `tests/clients/run.sh` | redis-py, ioredis, go-redis, Jedis and redis-rs against the RESP frontend, each in its official Docker image |
 | `examples/run.sh` | every example against a fresh server |
 
-The shell scripts take the binary as their first argument (default
+The scripts under `tests/` take the binary as their first argument (default
 `target/release/kivy-time`), so build it first: `cargo build --release -p kivy-time-cli`.
+`examples/run.sh` builds `target/debug/kivy-time` itself; its argument is a
+name filter (`examples/run.sh python`).
 None of them uses a virtual machine.
 
 ## Fuzzing

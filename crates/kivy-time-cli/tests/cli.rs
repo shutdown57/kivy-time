@@ -359,3 +359,31 @@ fn admin_verify_fjall() {
     assert_eq!(keys, 50, "{out}");
     assert!(out.trim_end().ends_with(": ok"), "{out}");
 }
+
+#[test]
+fn bad_zone_or_engine_is_a_usage_error() {
+    for args in [
+        &["time", "now", "--tz", "Bogus/Zone"][..],
+        &["--tz", "Bogus/Zone", "get", "k"],
+        &[
+            "admin",
+            "restore",
+            "/nonexistent",
+            "--data-dir",
+            "/nonexistent2",
+            "--engine",
+            "x",
+        ],
+    ] {
+        let o = run(args, &[]);
+        assert_eq!(
+            o.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+    }
+    let o = run(&["time", "now"], &[("LOOP_SOCKET", "/x")]);
+    assert!(o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("ignored LOOP_SOCKET"));
+}

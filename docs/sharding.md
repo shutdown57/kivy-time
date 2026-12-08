@@ -63,6 +63,10 @@ kivy-time admin reshard --shards 16      # the server must be stopped
   server on it, `admin backup` again, then `admin restore --engine fjall`.
 - Afterwards, set `storage.shards` to the new count or to `0`; another count
   refuses to start.
+- Retained events, and each durable subscription's in-flight and acked state
+  and DLQ, are per shard and are dropped. Subscriptions keep their config and
+  start over from new events; saved watch cursors no longer apply. Drain
+  subscriptions first if their backlog matters.
 
 1. recovers every shard and splits the keys by the new routing
 2. writes the new shards' snapshots into `reshard.tmp/` and reads them back

@@ -32,6 +32,40 @@ machine. What each version number promises is in
 `systemctl reload` (SIGHUP) does not replace the binary. It re-reads the log
 filter, tokens and TLS certificates only.
 
+## Moving from loop to kivy-time
+
+The project was called loop before. The data format and tokens did not
+change, but every name and default location did ([CHANGELOG](../CHANGELOG.md)).
+
+1. **Stop the old server.** `systemctl disable --now loop` (or
+   `systemctl --user disable --now loop`), or stop its container.
+2. **Move the data** (the server must be stopped), or set `server.data_dir` to
+   the old directory instead:
+
+   | Install | Old | New |
+   |---|---|---|
+   | Default | `~/.local/share/loop` | `~/.local/share/kivy-time` |
+   | System unit (`DynamicUser`) | `/var/lib/private/loop` | `/var/lib/private/kivy-time` |
+   | User unit | `~/.local/state/loop` | `~/.local/state/kivy-time` |
+   | Docker | volume `loop-data` | volume `kivy-time-data` |
+
+   ```sh
+   sudo mv /var/lib/private/loop /var/lib/private/kivy-time
+   docker volume create kivy-time-data &&
+     docker run --rm -v loop-data:/from -v kivy-time-data:/to alpine cp -a /from/. /to/
+   ```
+3. **Move the config.** `/etc/loop/loop.toml` → `/etc/kivy-time/kivy-time.toml`,
+   `~/.config/loop/loop.toml` → `~/.config/kivy-time/kivy-time.toml`,
+   `~/.config/loop/cli.toml` → `~/.config/kivy-time/cli.toml`.
+4. **Rename environment variables** `LOOP_*` → `KIVY_TIME_*`. Old ones are
+   ignored; `kivy-time` prints a warning naming any that are still set.
+5. **Update clients:**
+   - the socket is now `kivy-time.sock` (`/run/kivy-time/kivy-time.sock` under systemd);
+   - Redis commands `LOOP.*` → `KT.*`, channels `loop:due:` → `kt:due:`;
+   - the webhook event type `loop.due` → `kivy-time.due`;
+   - metrics `loop_*` → `kivy_time_*` (dashboards, alerts).
+6. **Start** `kivy-time` and check the data is there: `kivy-time admin stats`.
+
 ## Removed and changed settings
 
 | Setting | Change | What to do |
@@ -76,7 +110,7 @@ kivy-time admin restore /var/backups/kivy-time-2026-12-07 --data-dir /var/lib/ki
 ```
 
 Then stop the server, swap the directories and start it again. `--data-dir`
-defaults to `storage.data_dir` and must not exist.
+defaults to `server.data_dir` and must not exist.
 
 ## Changing the engine
 

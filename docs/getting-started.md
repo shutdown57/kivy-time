@@ -209,9 +209,11 @@ tokens. [http.md](http.md) covers auth, every route and WebSockets.
 
 ## 9. The same data over the Redis protocol
 
-Turn the RESP listener on (here on port 6380):
+Stop the server from step 2, then start it again with the RESP listener on
+(here on port 6380):
 
 ```sh
+kill %1
 kivy-time serve --set 'resp.listen="127.0.0.1:6380"' &
 redis-cli -p 6380
 ```

@@ -31,25 +31,25 @@ to your load.
 groups:
   - name: kivy-time
     rules:
-      - alert: LoopDown
+      - alert: KivyTimeDown
         expr: up{job="kivy-time"} == 0
         for: 1m
       # A shard writes but never syncs: its fsync failed and it stopped.
-      - alert: LoopShardNotSyncing
+      - alert: KivyTimeShardNotSyncing
         expr: rate(kivy_time_shard_rev[5m]) > 0 and rate(kivy_time_shard_durable_rev[5m]) == 0
         for: 2m
       # The disk is behind; `async` writes are near the stall limits.
-      - alert: LoopFlushLag
+      - alert: KivyTimeFlushLag
         expr: max by (shard) (kivy_time_shard_rev - kivy_time_shard_durable_rev) > 100000
         for: 5m
       # Pending entries keep growing: fires don't keep up, or keys are never cleaned up.
-      - alert: LoopPendingGrowing
+      - alert: KivyTimePendingGrowing
         expr: delta(sum(kivy_time_pending_entries)[1h:5m]) > 1e6
       # Retained events pile up: usually a durable subscription nobody acks.
-      - alert: LoopEventsRetained
+      - alert: KivyTimeEventsRetained
         expr: sum(kivy_time_events_retained) > 5e6
         for: 15m
-      - alert: LoopDeadDeliveries
+      - alert: KivyTimeDeadDeliveries
         expr: increase(kivy_time_deliveries_total{outcome="dead"}[15m]) > 0
 ```
 

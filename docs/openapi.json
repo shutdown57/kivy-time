@@ -2890,7 +2890,7 @@
       "token": {
         "type": "http",
         "scheme": "bearer",
-        "description": "`kivy_time_...` token (`kivy-time token create`)"
+        "description": "`kt_...` token (`kivy-time token create`)"
       }
     }
   },

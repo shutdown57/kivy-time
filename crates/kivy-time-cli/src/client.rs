@@ -608,7 +608,7 @@ pub fn run(
 ) -> anyhow::Result<()> {
     let g = g.settings(env)?;
     let tz = match &g.tz {
-        Some(n) => TimeZone::get(n)?,
+        Some(n) => TimeZone::get(n).map_err(|e| usage(format!("--tz {n:?}: {e}")))?,
         None => TimeZone::system(),
     };
     let fmt: Format = g.time_format.parse()?;

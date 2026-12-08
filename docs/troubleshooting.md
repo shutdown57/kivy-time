@@ -31,13 +31,21 @@ bytes stay in `quarantine/` and are never deleted automatically. Taking a
 backup of the directory first (`cp -a`) costs nothing. See
 [durability.md](durability.md#recovery).
 
+## After moving from loop
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| The server starts empty: keys are gone | The data is still in the old place: `~/.local/share/loop`, `/var/lib/private/loop` (system unit), `~/.local/state/loop` (user unit) or the `loop-data` Docker volume. | Stop the server and move the data ([upgrade.md](upgrade.md#moving-from-loop-to-kivy-time)), or point `server.data_dir` at it. |
+| Settings are ignored; defaults apply | The config is still at `~/.config/loop/loop.toml` or `/etc/loop/loop.toml`, or environment variables still start with `LOOP_` (the CLI prints `warning: ignored LOOP_...`). | Move the files to `kivy-time/kivy-time.toml`; rename the variables to `KIVY_TIME_*`. |
+| Redis clients get `unknown command 'loop.set'` | The commands are now `KT.*`. | Rename them in the client; pub/sub channels are `kt:due:<key>`. |
+
 ## Clients cannot connect
 
 | Symptom | Cause | Fix |
 |---|---|---|
 | `error: connecting to PATH: ... No such file or directory` (exit 6) | No server at that socket, or the CLI looks in a different place. | Check `kivy-time serve` runs. The CLI uses `--socket`, then `$KIVY_TIME_SOCKET`, then `[unix] path`, then `$XDG_RUNTIME_DIR/kivy-time/kivy-time.sock`. With the system unit, the socket is `/run/kivy-time/kivy-time.sock`. |
 | exit 5 on the socket | Your uid or gid is not allowed by `[unix]`. | Add it to `[unix] peer_uids` or set `peer_gid`. With neither set, only the server's own uid and root are allowed ([security.md](security.md)). |
-| HTTP `401` | No token, or an unknown one. | Send `Authorization: Bearer kivy_time_...`. Loopback listeners with no `[[auth.tokens]]` need none. |
+| HTTP `401` | No token, or an unknown one. | Send `Authorization: Bearer kt_...`. Loopback listeners with no `[[auth.tokens]]` need none. |
 | HTTP `403` | The token lacks the scope, or its scope's prefix (`read:jobs/`) doesn't cover the key. | Check the token's `scopes`. |
 | RESP `-NOAUTH` / `-WRONGPASS` | Tokens are configured. | `AUTH <token>`, or `HELLO 3 AUTH default <token>`. |
 | Browser blocked by CORS or the WebSocket `Origin` check | The page's origin is not allowed. | Add it to `http.allowed_origins`. |

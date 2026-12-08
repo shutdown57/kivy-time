@@ -47,7 +47,7 @@ fn notify(env: &Env, msg: &str) {
 }
 
 /// Runs the server until SIGTERM / SIGINT. SIGHUP calls `reload` and applies
-/// what can change live (the log filter).
+/// what can change live (the log filter, tokens, HTTPS certificates).
 ///
 /// # Errors
 /// Logging, recovery or binding failed.
