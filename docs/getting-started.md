@@ -25,7 +25,7 @@ kivy-time health
 ```
 
 ```text
-ok (kivy-time 0.0.0)
+ok (kivy-time 0.1.0)
 ```
 
 With no configuration, kivy-time uses these defaults:

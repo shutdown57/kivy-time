@@ -1,7 +1,7 @@
 # Maintainer: kivy-time developers
 # Follows https://wiki.archlinux.org/title/Rust_package_guidelines
 pkgname=kivy-time
-pkgver=0.0.0
+pkgver=0.1.0
 pkgrel=1
 pkgdesc='Time-keyed store and scheduler'
 arch=('x86_64' 'aarch64')

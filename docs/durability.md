@@ -189,7 +189,7 @@ Limits: a fjall shard is read into memory to write its backup, and restore reads
   "shards": 4,
   "engine": "memory",
   "hash": "xxh3_64/seed0",
-  "last_writer_version": "0.0.0",
+  "last_writer_version": "0.1.0",
   "created": "2026-12-07T11:57:09.279494026Z"
 }
 ```

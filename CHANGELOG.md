@@ -7,7 +7,9 @@ HTTP API versions are stated per release ([docs/versioning.md](docs/versioning.m
 
 ## [Unreleased]
 
-First release in preparation: protocol 1, on-disk format 1, HTTP API v1.
+## [0.1.0] - 2026-12-08
+
+First release: protocol 1, on-disk format 1, HTTP API v1.
 
 ### Changed (BREAKING): the project is renamed from loop to kivy-time
 

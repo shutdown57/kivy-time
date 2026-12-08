@@ -1609,7 +1609,7 @@ dependencies = [
 
 [[package]]
 name = "kivy-time-cli"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1630,7 +1630,7 @@ dependencies = [
 
 [[package]]
 name = "kivy-time-client"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "kivy-time-core",
  "kivy-time-proto",
@@ -1643,7 +1643,7 @@ dependencies = [
 
 [[package]]
 name = "kivy-time-core"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "arc-swap",
  "crc32c",
@@ -1670,7 +1670,7 @@ dependencies = [
 
 [[package]]
 name = "kivy-time-proto"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "kivy-time-core",
  "proptest",
@@ -1679,7 +1679,7 @@ dependencies = [
 
 [[package]]
 name = "kivy-time-server"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "arc-swap",
  "axum",
