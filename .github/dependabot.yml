@@ -7,6 +7,8 @@ updates:
     schedule: { interval: weekly }
   - package-ecosystem: github-actions
     directory: /
+    # dist generates release.yml (`dist generate`) and refuses an edited one.
+    exclude-paths: [".github/workflows/release.yml"]
     schedule: { interval: weekly }
     groups:
       actions: { patterns: ["*"] }

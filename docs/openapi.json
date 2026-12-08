@@ -3,7 +3,7 @@
   "info": {
     "title": "kivy-time HTTP API",
     "description": "Time-keyed state with events. Reference: docs/http.md.",
-    "version": "0.0.0"
+    "version": "1"
   },
   "paths": {
     "/health": {

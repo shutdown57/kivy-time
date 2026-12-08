@@ -172,7 +172,9 @@ fn finish(mut doc: utoipa::openapi::OpenApi) -> utoipa::openapi::OpenApi {
     use utoipa::openapi::{ContentBuilder, Ref, ResponseBuilder};
     doc.info = utoipa::openapi::InfoBuilder::new()
         .title("kivy-time HTTP API")
-        .version(env!("CARGO_PKG_VERSION"))
+        // The HTTP API version (docs/versioning.md), not the crate version:
+        // /health has that, and this file must not change on every release.
+        .version("1")
         .description(Some(
             "Time-keyed state with events. Reference: docs/http.md.",
         ))
