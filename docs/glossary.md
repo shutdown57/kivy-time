@@ -34,7 +34,7 @@
 | **lagged** | A message telling a watcher that `n` events were dropped because it was too slow. |
 | **late_by_ns** | How long after its time an entry fired. |
 | **MANIFEST** | The file that records a data directory's format version, engine, features and shard count. |
-| **memory budget** | `limits.memory_budget_bytes`: above this RSS, writes that add data get `OVERLOADED`. |
+| **memory budget** | `limits.memory_budget_bytes`: above this anonymous resident memory (`RssAnon`), writes that add data get `OVERLOADED`. |
 | **mod_rev** | The shard revision that last changed a key. Used as its ETag and for `cas`. |
 | **nack** | Giving an event back for redelivery, now or after a delay. |
 | **next_due** | The pending entries that fire soonest (`kivy-time next`, `/v1/next`). |

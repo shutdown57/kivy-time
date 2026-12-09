@@ -157,7 +157,7 @@ All frontends run on one tokio runtime (threads named `kt-io`) in
 
 Background tasks in `serve.rs` and `db.rs`:
 
-- the memory-budget sampler (RSS every 100 ms)
+- the memory-budget sampler (`RssAnon` every 100 ms)
 - the periodic retention sweep (`Op::RetentionSweep` per shard)
 - metrics, sampled on each scrape
 - SIGHUP reload: log filter, tokens and TLS certificates

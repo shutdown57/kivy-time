@@ -198,7 +198,7 @@ pub struct Store {
 struct Segment {
     seq: u64,
     path: PathBuf,
-    bytes: Vec<u8>,
+    bytes: fsutil::Mapped,
     header: FileHeader,
 }
 
@@ -649,7 +649,8 @@ fn load_segments(dir: &Path, shard: u16) -> Result<Vec<Segment>, OpenError> {
     let mut segs = Vec::new();
     let n = seqs.len();
     for (i, (seq, path)) in seqs.into_iter().enumerate() {
-        let bytes = fs::read(&path).map_err(io_err(format!("reading {}", path.display())))?;
+        let bytes =
+            fsutil::Mapped::open(&path).map_err(io_err(format!("reading {}", path.display())))?;
         match FileHeader::decode(&bytes) {
             Ok(h) if h.kind == KIND_WAL && h.shard == shard && h.seq == seq => segs.push(Segment {
                 seq,
@@ -888,7 +889,8 @@ fn load_segments_readonly(
     let v = list_segments(dir)?;
     let mut segs = Vec::new();
     for (seq, path) in v {
-        let bytes = fs::read(&path).map_err(io_err(format!("reading {}", path.display())))?;
+        let bytes =
+            fsutil::Mapped::open(&path).map_err(io_err(format!("reading {}", path.display())))?;
         match FileHeader::decode(&bytes) {
             Ok(h) if h.kind == KIND_WAL && h.shard == shard && h.seq == seq => segs.push(Segment {
                 seq,

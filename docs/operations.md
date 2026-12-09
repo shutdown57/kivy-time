@@ -21,6 +21,8 @@ Prometheus metrics, in the text format:
 | `kivy_time_entries` | gauge | `shard` | Entries in the shard. |
 | `kivy_time_pending_entries` | gauge | `shard` | Pending (not yet fired) entries in the shard. |
 | `kivy_time_events_retained` | gauge | `shard` | Events retained in the shard's log (for replay and subscriptions). |
+| `kivy_time_memory_anon_bytes` | gauge | | Anonymous resident memory of the process (`RssAnon`), what `limits.memory_budget_bytes` is checked against. |
+| `kivy_time_memory_over_budget` | gauge | | 1 while over `limits.memory_budget_bytes` (writes that add data get `OVERLOADED`), else 0. |
 
 ### Alerts
 
@@ -51,11 +53,17 @@ groups:
         for: 15m
       - alert: KivyTimeDeadDeliveries
         expr: increase(kivy_time_deliveries_total{outcome="dead"}[15m]) > 0
+      # Over the memory budget: writes that add data are refused. /health and
+      # /ready stay up on purpose, so deletes and acks can free memory.
+      - alert: KivyTimeOverMemoryBudget
+        expr: kivy_time_memory_over_budget == 1
+        for: 1m
 ```
 
-The process itself: watch RSS against `limits.memory_budget_bytes`
-(`process_resident_memory_bytes` from node or cAdvisor metrics) and disk
-space under the data directory. Fire lateness and slow requests are logged,
+The process itself: watch `kivy_time_memory_anon_bytes` against
+`limits.memory_budget_bytes`, and disk space under the data directory.
+Startup memory does not grow with the WAL: recovery maps segments read-only
+instead of copying them to the heap. Fire lateness and slow requests are logged,
 not exported as metrics (see below).
 
 ## Logging
@@ -104,7 +112,7 @@ find /srv/backups/kivy-time -maxdepth 1 -name 'backup-*' -mtime +14 -exec rm -r 
 | CPU | Shard writers, frontends | One writer thread per shard. On the benchmark machine, `async` writes scale to about 4 shards on tmpfs (1.96M ops/s), then flatten. |
 | Disk speed | `group` / `sync` writes, `async` stalls | Each shard's flusher fsyncs its own WAL. `async` throughput on a SATA SSD was capped at 0.44M ops/s by the 100 ms unflushed-age limit ([tuning.md](tuning.md)). |
 
-Set `limits.memory_budget_bytes` below the memory you can give kivy-time, so it refuses new data before the OOM killer acts.
+Set `limits.memory_budget_bytes` below the memory you can give kivy-time, so it refuses new data before the OOM killer acts. It counts anonymous memory (`RssAnon`) only: page cache and file pages can be reclaimed, so they don't count.
 
 ## systemd
 

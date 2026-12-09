@@ -103,3 +103,67 @@ pub(crate) fn random_u64() -> u64 {
     rustix::rand::getrandom(&mut b, rustix::rand::GetRandomFlags::empty()).expect("getrandom");
     u64::from_le_bytes(b)
 }
+
+/// A whole file mapped read-only. Recovery reads WAL segments through this,
+/// not `fs::read`: the pages are page cache (reclaimable, not counted as
+/// anonymous memory), so startup does not allocate the whole WAL on the heap.
+pub(crate) struct Mapped {
+    ptr: *mut std::ffi::c_void,
+    len: usize,
+}
+
+impl Mapped {
+    /// Maps `path`. Only for files nothing truncates while mapped: WAL
+    /// segments under the data-dir `LOCK` (fixed size, only unlinked/renamed).
+    // ponytail: an I/O error on a mapped page is SIGBUS, not an `Err`; a
+    // streaming reader if that ever matters (recovery fails either way).
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        let f = File::open(path)?;
+        let len = usize::try_from(f.metadata()?.len()).map_err(io::Error::other)?;
+        if len == 0 {
+            // mmap refuses length 0 (an interrupted segment preparation).
+            return Ok(Self {
+                ptr: std::ptr::null_mut(),
+                len: 0,
+            });
+        }
+        #[allow(unsafe_code)]
+        // SAFETY: a fresh private read-only mapping; the fd may close after.
+        let ptr = unsafe {
+            rustix::mm::mmap(
+                std::ptr::null_mut(),
+                len,
+                rustix::mm::ProtFlags::READ,
+                rustix::mm::MapFlags::PRIVATE,
+                &f,
+                0,
+            )?
+        };
+        Ok(Self { ptr, len })
+    }
+}
+
+impl std::ops::Deref for Mapped {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        if self.len == 0 {
+            return &[];
+        }
+        #[allow(unsafe_code)]
+        // SAFETY: `ptr..ptr+len` is mapped readable until `drop`, and the
+        // file is never truncated while mapped (see `open`).
+        unsafe {
+            std::slice::from_raw_parts(self.ptr.cast::<u8>(), self.len)
+        }
+    }
+}
+
+impl Drop for Mapped {
+    fn drop(&mut self) {
+        if self.len != 0 {
+            #[allow(unsafe_code)]
+            // SAFETY: unmaps exactly what `open` mapped; no slices outlive `self`.
+            let _ = unsafe { rustix::mm::munmap(self.ptr, self.len) };
+        }
+    }
+}

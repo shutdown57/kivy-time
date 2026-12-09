@@ -38,7 +38,7 @@ arc-swap = "1.9"
 foldhash = "0.2"
 crc32c = "0.6"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
-rustix = { version = "1.1", features = ["event", "fs", "net", "process", "rand", "thread", "time"] }
+rustix = { version = "1.1", features = ["event", "fs", "mm", "net", "process", "rand", "thread", "time"] }
 fail = "0.5"
 tokio = { version = "1", default-features = false }
 criterion = "0.8"
