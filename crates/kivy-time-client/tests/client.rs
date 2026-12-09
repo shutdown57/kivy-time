@@ -309,8 +309,13 @@ async fn flow_control_and_protocol_errors() {
     assert!(
         matches!(read(&mut n).await, Some((0, Response::Error(ref e))) if e.code == Code::InvalidArgument)
     );
+}
 
-    // Connection limit (2): a third connection gets OVERLOADED.
+/// On its own server: the connections the server just closed above free
+/// their slots a moment after the client sees the close.
+#[tokio::test(flavor = "multi_thread")]
+async fn connection_limit() {
+    let s = server(|c| c.unix.max_connections = 2).await;
     let _a = raw(&s.path).await;
     let _b = raw(&s.path).await;
     let mut third = UnixStream::connect(&s.path).await.unwrap();

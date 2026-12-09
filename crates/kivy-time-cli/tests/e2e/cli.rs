@@ -230,8 +230,20 @@ fn every_command_and_exit_code() {
         .collect();
     assert_eq!(evs.len(), 2);
     assert!(evs[0]["late_by_ns"].is_i64() && evs[1]["cursor"].is_string());
-    std::thread::sleep(Duration::from_millis(300));
-    let f = s.json(&["subs", "fetch", "jobs", "--max", "1"]);
+    // A subscription gets an event once it is fsynced: poll, a slow disk
+    // can take longer than any fixed sleep.
+    let t = std::time::Instant::now();
+    let f = loop {
+        let f = s.json(&["subs", "fetch", "jobs", "--max", "1"]);
+        if f.as_array().is_some_and(|a| !a.is_empty()) {
+            break f;
+        }
+        assert!(
+            t.elapsed() < Duration::from_secs(10),
+            "no event for the subscription"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
     let id = f[0]["id"].as_str().unwrap().to_owned();
     assert_eq!(s.json(&["subs", "info", "jobs"])["inflight"], 1);
     s.ok(&["nack", "jobs", &id, "--delay", "0s"]);
@@ -590,6 +602,9 @@ fn access_and_slow_request_logs() {
     // Nothing to read: the long poll takes the whole 300 ms.
     let r = http(port, "POST", "/v1/subs/s/read", r#"{"wait":"300ms"}"#);
     assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+    // A read: no fsync in it (creating a subscription syncs every shard's WAL,
+    // which a CI disk can stretch past slow_op_ms).
+    assert!(http(port, "GET", "/v1/keys/a", "").starts_with("HTTP/1.1 200"));
     std::thread::sleep(Duration::from_millis(100));
     let log = std::fs::read_to_string(s.dir.path().join("stderr.log")).unwrap();
     let lines: Vec<serde_json::Value> = log
@@ -623,7 +638,7 @@ fn access_and_slow_request_logs() {
         "a long poll's wait is not slow: {log}"
     );
     assert!(
-        !has("kivy_time::slow", &|v| v["path"] == "/v1/subs"),
+        !has("kivy_time::slow", &|v| v["path"] == "/v1/keys/a"),
         "fast requests aren't slow: {log}"
     );
 }
