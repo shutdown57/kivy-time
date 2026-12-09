@@ -65,9 +65,10 @@ losing that much is acceptable.
 With the memory engine, every key and entry is in RAM: about 450 B per
 entry, plus value bytes. Retained events cost about 330 B each.
 
-- **`limits.memory_budget_bytes`** (`0` = off). The server reads its RSS
-  (`VmRSS`) every 100 ms. While RSS is over the budget, ops that add data
-  (`set`, `append`, repeats, imports) fail with `OVERLOADED`. Deletes, acks
+- **`limits.memory_budget_bytes`** (`0` = off). The server reads its
+  anonymous resident memory (`RssAnon`) every 100 ms. While it is over the
+  budget, ops that add data (`set`, `append`, repeats, imports) fail with
+  `OVERLOADED`. Deletes, acks
   and reads still work. Set it below what the machine or cgroup can give,
   with room for allocator slack.
 - **`storage.vlog_threshold_bytes`.** Values at least this large leave RAM

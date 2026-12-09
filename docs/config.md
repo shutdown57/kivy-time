@@ -89,7 +89,7 @@ Durations and sizes are plain integers, with the unit in the key name (`_ms`, `_
 | `txn_max_ops` | `1000` | Maximum operations and conditions in one transaction. Every frontend. |
 | `batch_max_ops` | `10000` | Maximum operations in one write call: a socket `Write`, `POST /v1/batch`. |
 | `list_max` | `10000` | Largest page for list and range queries (socket, HTTP, RESP). A larger `limit` is lowered to it. |
-| `memory_budget_bytes` | `0` | `0` = unlimited. Otherwise the server reads its resident memory (`VmRSS` in `/proc/self/status`) every 100 ms. While it is above the budget, writes that add data (set, append, repeat, import, and transactions holding one) get `OVERLOADED`; deletes, acks and reads still work. Crossing the line logs a `warn` (over) or `info` (back under). Allocator caches count, so leave headroom. |
+| `memory_budget_bytes` | `0` | `0` = unlimited. Otherwise the server reads its anonymous resident memory (`RssAnon` in `/proc/self/status`: heap and stacks, not page cache or file pages) every 100 ms. While it is above the budget, writes that add data (set, append, repeat, import, and transactions holding one) get `OVERLOADED`; deletes, acks and reads still work. Crossing the line logs a `warn` (over) or `info` (back under). Allocator caches count, so leave headroom. |
 
 ## [time]
 

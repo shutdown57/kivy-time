@@ -28,6 +28,8 @@ pub const KEYS: &str = "kivy_time_keys";
 pub const ENTRIES: &str = "kivy_time_entries";
 pub const PENDING: &str = "kivy_time_pending_entries";
 pub const EVENTS: &str = "kivy_time_events_retained";
+pub const MEMORY_ANON: &str = "kivy_time_memory_anon_bytes";
+pub const MEMORY_OVER_BUDGET: &str = "kivy_time_memory_over_budget";
 
 /// Every metric `kivy-time` exports. Each phase adds its own here.
 pub const METRICS: &[Def] = &[
@@ -85,6 +87,18 @@ pub const METRICS: &[Def] = &[
         help: "Events retained in the shard's log (for replay and subscriptions).",
         labels: &["shard"],
     },
+    Def {
+        name: MEMORY_ANON,
+        kind: Kind::Gauge,
+        help: "Anonymous resident memory of the process (RssAnon), what limits.memory_budget_bytes is checked against.",
+        labels: &[],
+    },
+    Def {
+        name: MEMORY_OVER_BUDGET,
+        kind: Kind::Gauge,
+        help: "1 while over limits.memory_budget_bytes (writes that add data get OVERLOADED), else 0.",
+        labels: &[],
+    },
 ];
 
 /// Sets the per-shard gauges from the current state (called per scrape).
@@ -103,6 +117,11 @@ pub fn sample(db: &kivy_time_core::Db) {
         set(PENDING, s.pending as f64);
         set(EVENTS, sv.events().len() as f64);
     }
+    if let Some(b) = crate::db::anon_rss_bytes() {
+        metrics::gauge!(MEMORY_ANON).set(b as f64);
+    }
+    let over = db.over_budget().load(std::sync::atomic::Ordering::Relaxed);
+    metrics::gauge!(MEMORY_OVER_BUDGET).set(f64::from(u8::from(over)));
 }
 
 /// Registers help text for every metric with the installed recorder.

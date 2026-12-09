@@ -34,7 +34,7 @@ More: [the documentation](docs/README.md) (start with [getting started](docs/get
 - Keys up to 1 KiB and values up to 1 MiB by default (`[limits]`).
 - Plain watch is best effort; durable subscriptions, webhooks and hooks are at least once ([events](docs/events.md)).
 - `durability = "sync"` is the same as `group` for now. Power-loss tests are not done yet; crash tests are ([durability](docs/durability.md#tests)).
-- `memory_budget_bytes` measures the whole process's resident memory, allocator caches included.
+- `memory_budget_bytes` measures the whole process's anonymous resident memory (`RssAnon`), allocator caches included.
 - `scheduler.realtime_priority` is not applied yet.
 - `kivy-time admin reshard` works on the memory engine only.
 - Durations have no months or years (use a `calendar` schedule); CSV import has no quoting.

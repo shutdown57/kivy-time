@@ -190,10 +190,9 @@ fn sparse_segments_are_collected() {
     for (i, k) in keys.iter().enumerate() {
         assert_eq!(read(&s, k).value, big(if i < 8 { 2 } else { 1 }), "{k}");
     }
-    assert!(
-        kivy_time_core::store::verify(&dd)
-            .unwrap()
-            .iter()
-            .all(|l| !l.starts_with("WARN"))
-    );
+    // verify wants a stopped store: this one prepares its spare segment in
+    // the background, and verify must not see it half-created.
+    drop(s);
+    let report = kivy_time_core::store::verify(&dd).unwrap();
+    assert!(report.iter().all(|l| !l.starts_with("WARN")), "{report:#?}");
 }

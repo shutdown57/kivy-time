@@ -74,7 +74,7 @@ change, but every name and default location did ([CHANGELOG](../CHANGELOG.md)).
 |---|---|---|
 | `durability.flush_interval_ms` | Removed. The flusher syncs whenever data is unsynced; the setting did nothing. | Delete it. `kivy-time config check` names it as an unknown field. |
 | `storage.retention_sweep_secs` | New (default 60). | Nothing; set it to change how often idle history keys are trimmed. |
-| `limits.memory_budget_bytes` | Now enforced from the process RSS. | Check it is above your normal RSS, or writes that add data get `OVERLOADED`. `0` turns it off. |
+| `limits.memory_budget_bytes` | Now enforced from the process's anonymous resident memory (`RssAnon`; before 0.1.1, `VmRSS`). | Check it is above your normal `RssAnon`, or writes that add data get `OVERLOADED`. `0` turns it off. |
 
 ## Backups
 

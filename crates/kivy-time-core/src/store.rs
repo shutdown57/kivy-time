@@ -198,8 +198,48 @@ pub struct Store {
 struct Segment {
     seq: u64,
     path: PathBuf,
+    /// The file up to its last non-zero byte (at least the header). The
+    /// rest, up to `len`, is zeros and is not kept: a preallocated segment
+    /// costs its written bytes in RAM, not its size.
     bytes: Vec<u8>,
+    /// The file's length.
+    len: usize,
     header: FileHeader,
+}
+
+impl Segment {
+    /// `wal::read_frame` at `at`, as if the zero tail were in memory.
+    fn frame_at(&self, at: usize) -> Result<wal::Frame, Bad> {
+        let b = &self.bytes[..];
+        if at >= b.len() {
+            return Err(Bad::Zeros); // only zeros follow
+        }
+        let mut head = [0u8; 4];
+        let n = (b.len() - at).min(4);
+        head[..n].copy_from_slice(&b[at..at + n]);
+        let want = at
+            .saturating_add(8)
+            .saturating_add(u32::from_le_bytes(head) as usize);
+        let end = want.min(self.len);
+        if end <= b.len() {
+            return wal::read_frame(b, at, self.seq, self.header.salt);
+        }
+        // The frame (or what is left of the file) runs into the dropped
+        // zeros: hand those bytes over with the zeros put back.
+        let mut tmp = b[at..].to_vec();
+        tmp.resize(end - at, 0);
+        wal::read_frame(&tmp, 0, self.seq, self.header.salt).map(|mut f| {
+            f.end += at;
+            f
+        })
+    }
+
+    /// Whether every byte from `at` to the end of the file is zero.
+    fn zeros_from(&self, at: usize) -> bool {
+        self.bytes
+            .get(at..)
+            .is_none_or(|rest| rest.iter().all(|&b| b == 0))
+    }
 }
 
 impl Store {
@@ -280,12 +320,12 @@ impl Store {
         let mut first_revs = BTreeMap::new();
         let mut i = 0;
         'segments: while i < segs.len() {
-            let (seq, salt) = (segs[i].seq, segs[i].header.salt);
+            let seq = segs[i].seq;
             // Fully covered by the snapshot: the next segment starts at or
             // before base_rev + 1. Not even scanned.
             if engine.snapshot().rev() == base_rev
                 && let Some(next) = segs.get(i + 1)
-                && let Ok(f) = wal::read_frame(&next.bytes, HEADER_LEN, next.seq, next.header.salt)
+                && let Ok(f) = next.frame_at(HEADER_LEN)
                 && f.rev <= base_rev + 1
             {
                 i += 1;
@@ -293,7 +333,7 @@ impl Store {
             }
             let mut at = HEADER_LEN;
             loop {
-                match wal::read_frame(&segs[i].bytes, at, seq, salt) {
+                match segs[i].frame_at(at) {
                     Ok(f) => {
                         if f.rev <= base_rev && engine.snapshot().rev() == base_rev {
                             at = f.end; // already in the snapshot
@@ -344,15 +384,14 @@ impl Store {
                         at = f.end;
                     }
                     Err(bad) => {
-                        let clean_end =
-                            bad == Bad::Zeros && segs[i].bytes[at..].iter().all(|&b| b == 0);
+                        let clean_end = bad == Bad::Zeros && segs[i].zeros_from(at);
                         if clean_end {
                             break;
                         }
-                        let later = find_frame(&segs[i].bytes, at + 1, seq, salt).is_some()
-                            || segs[i + 1..].iter().any(|s| {
-                                find_frame(&s.bytes, HEADER_LEN, s.seq, s.header.salt).is_some()
-                            });
+                        let later = find_frame(&segs[i], at + 1).is_some()
+                            || segs[i + 1..]
+                                .iter()
+                                .any(|s| find_frame(s, HEADER_LEN).is_some());
                         let why = format!("segment {seq} offset {at}: {bad:?}");
                         if !later {
                             // Torn tail: nothing valid follows. Quarantine and zero it.
@@ -382,7 +421,7 @@ impl Store {
                             RecoveryMode::SkipCorrupted => {
                                 report.dropped.push(why.clone());
                                 tracing::warn!("{why}; skipping (skip-corrupted)");
-                                match find_frame(&segs[i].bytes, at + 1, seq, salt) {
+                                match find_frame(&segs[i], at + 1) {
                                     Some(next) => at = next,
                                     None => break, // continue with the next segment
                                 }
@@ -398,11 +437,7 @@ impl Store {
         // The writer always keeps the next segment ready. If it was never
         // written to, drop it and resume in the one before: otherwise every
         // restart would leave another preallocated segment behind.
-        if segs.len() > 1
-            && segs
-                .last()
-                .is_some_and(|s| s.bytes[HEADER_LEN..].iter().all(|&b| b == 0))
-        {
+        if segs.len() > 1 && segs.last().is_some_and(|s| s.zeros_from(HEADER_LEN)) {
             let spare = segs.pop().expect("checked above");
             fs::remove_file(&spare.path)
                 .map_err(io_err(format!("removing {}", spare.path.display())))?;
@@ -630,16 +665,44 @@ fn open_rw(path: &Path) -> Result<File, OpenError> {
 /// End of the last valid frame in a segment (resume offset).
 fn last_end(s: &Segment) -> usize {
     let mut at = HEADER_LEN;
-    while let Ok(f) = wal::read_frame(&s.bytes, at, s.seq, s.header.salt) {
+    while let Ok(f) = s.frame_at(at) {
         at = f.end;
     }
     at
 }
 
 /// The first offset at or after `from` where a valid frame starts.
-fn find_frame(b: &[u8], from: usize, seq: u64, salt: u64) -> Option<usize> {
-    (from..b.len().saturating_sub(8))
-        .find(|&at| b[at..at + 8] != [0; 8] && wal::read_frame(b, at, seq, salt).is_ok())
+fn find_frame(s: &Segment, from: usize) -> Option<usize> {
+    // A frame starts with a non-zero header, so it starts inside `bytes`.
+    (from..s.len.saturating_sub(8).min(s.bytes.len()))
+        .find(|&at| s.bytes[at..].iter().take(8).any(|&b| b != 0) && s.frame_at(at).is_ok())
+}
+
+/// Reads a segment in 1 MiB chunks, keeping it up to its last non-zero byte
+/// (and at least the header): `(bytes, file length)`. So recovery never
+/// holds the preallocated zeros, which are most of a fresh segment.
+fn read_segment(path: &Path) -> io::Result<(Vec<u8>, usize)> {
+    use std::io::Read;
+    let mut f = File::open(path)?;
+    let (mut bytes, mut len) = (Vec::new(), 0usize);
+    let mut chunk = vec![0u8; 1 << 20];
+    loop {
+        let n = match f.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if let Some(p) = chunk[..n].iter().rposition(|&b| b != 0) {
+            bytes.resize(len, 0); // zeros between non-zero chunks are data
+            bytes.extend_from_slice(&chunk[..=p]);
+        }
+        len += n;
+    }
+    if bytes.len() < HEADER_LEN.min(len) {
+        bytes.resize(HEADER_LEN.min(len), 0);
+    }
+    Ok((bytes, len))
 }
 
 /// Reads every WAL segment, in seq order. A trailing segment with a broken
@@ -649,12 +712,14 @@ fn load_segments(dir: &Path, shard: u16) -> Result<Vec<Segment>, OpenError> {
     let mut segs = Vec::new();
     let n = seqs.len();
     for (i, (seq, path)) in seqs.into_iter().enumerate() {
-        let bytes = fs::read(&path).map_err(io_err(format!("reading {}", path.display())))?;
+        let (bytes, len) =
+            read_segment(&path).map_err(io_err(format!("reading {}", path.display())))?;
         match FileHeader::decode(&bytes) {
             Ok(h) if h.kind == KIND_WAL && h.shard == shard && h.seq == seq => segs.push(Segment {
                 seq,
                 path,
                 bytes,
+                len,
                 header: h,
             }),
             Ok(_) => {
@@ -683,7 +748,7 @@ fn quarantine_tail(s: &Segment, at: usize, qdir: &Path, shard: u16) -> Result<u6
         .rposition(|&b| b != 0)
         .map_or(at, |p| p + 1)
         .max(at);
-    let tail = &s.bytes[at..end];
+    let tail = s.bytes.get(at..end).unwrap_or_default();
     if tail.is_empty() {
         return Ok(0);
     }
@@ -716,7 +781,7 @@ fn drop_from(
         ));
         fs::rename(&s.path, &q)
             .map_err(io_err(format!("moving {} to quarantine", s.path.display())))?;
-        report.quarantined_bytes += s.bytes.len() as u64;
+        report.quarantined_bytes += s.len as u64;
         let dir = s.path.parent().expect("segment has a dir");
         fsutil::fsync_dir(dir)
             .and_then(|()| fsutil::fsync_dir(qdir))
@@ -825,7 +890,7 @@ pub fn verify(dd: &DataDir) -> Result<Vec<String>, OpenError> {
         for (i, s) in segs.iter().enumerate() {
             let mut at = HEADER_LEN;
             loop {
-                match wal::read_frame(&s.bytes, at, s.seq, s.header.salt) {
+                match s.frame_at(at) {
                     Ok(f) => {
                         if let Some(p) = prev
                             && f.rev != p + 1
@@ -839,12 +904,12 @@ pub fn verify(dd: &DataDir) -> Result<Vec<String>, OpenError> {
                         frames += 1;
                         at = f.end;
                     }
-                    Err(Bad::Zeros) if s.bytes[at..].iter().all(|&b| b == 0) => break,
+                    Err(Bad::Zeros) if s.zeros_from(at) => break,
                     Err(bad) => {
-                        let later = find_frame(&s.bytes, at + 1, s.seq, s.header.salt).is_some()
-                            || segs[i + 1..].iter().any(|t| {
-                                find_frame(&t.bytes, HEADER_LEN, t.seq, t.header.salt).is_some()
-                            });
+                        let later = find_frame(s, at + 1).is_some()
+                            || segs[i + 1..]
+                                .iter()
+                                .any(|t| find_frame(t, HEADER_LEN).is_some());
                         let kind = if later { "ERROR" } else { "WARN" };
                         let what = if kind == "WARN" {
                             "torn tail (repaired at next start)"
@@ -861,8 +926,7 @@ pub fn verify(dd: &DataDir) -> Result<Vec<String>, OpenError> {
             }
         }
         if let (Some(first), Some(s)) = (
-            segs.iter()
-                .find_map(|s| wal::read_frame(&s.bytes, HEADER_LEN, s.seq, s.header.salt).ok()),
+            segs.iter().find_map(|s| s.frame_at(HEADER_LEN).ok()),
             snap_rev,
         ) && first.rev > s + 1
         {
@@ -888,12 +952,14 @@ fn load_segments_readonly(
     let v = list_segments(dir)?;
     let mut segs = Vec::new();
     for (seq, path) in v {
-        let bytes = fs::read(&path).map_err(io_err(format!("reading {}", path.display())))?;
+        let (bytes, len) =
+            read_segment(&path).map_err(io_err(format!("reading {}", path.display())))?;
         match FileHeader::decode(&bytes) {
             Ok(h) if h.kind == KIND_WAL && h.shard == shard && h.seq == seq => segs.push(Segment {
                 seq,
                 path,
                 bytes,
+                len,
                 header: h,
             }),
             Ok(_) => out.push(format!(
@@ -920,4 +986,95 @@ fn list_segments(dir: &Path) -> Result<Vec<(u64, PathBuf)>, OpenError> {
         .collect();
     v.sort();
     Ok(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::value::Value;
+
+    fn set(key: &str, value: Value) -> Op {
+        Op::Set {
+            key: Arc::from(key),
+            time: Nanos(5),
+            value,
+            fire: true,
+            mode: None,
+        }
+    }
+
+    /// A trimmed segment answers exactly like the whole file read into
+    /// memory: frames ending in zeros, frames across read chunks, garbage.
+    #[test]
+    fn trimmed_segment_reads_like_the_whole_file() {
+        let t = tempfile::tempdir().unwrap();
+        let (f, salt) = wal::create_segment(t.path(), 0, 1, 3 << 20).unwrap();
+        let mut enc = FrameEncoder::default();
+        enc.reset(1, salt);
+        let zeros = Value::Bytes(Arc::from(vec![0u8; 5000]));
+        let mut rev = 0;
+        let mut frame = |op: Op| {
+            enc.buf.clear();
+            rev += 1;
+            let m = enc.begin(&op, rev, Nanos(1));
+            enc.commit(m, rev);
+            enc.buf.clone()
+        };
+        let a = frame(set("a", Value::Int(1)));
+        let z = frame(set("z", zeros.clone()));
+        f.write_all_at(&a, HEADER_LEN as u64).unwrap();
+        f.write_all_at(&z, (HEADER_LEN + a.len()) as u64).unwrap();
+        // Across the first 1 MiB read chunk, after interior zeros.
+        let across: usize = (1 << 20) - 100;
+        f.write_all_at(&frame(set("b", zeros)), across as u64)
+            .unwrap();
+        // Garbage, then the zero-ending frame again as the very last data.
+        f.write_all_at(&[7, 7, 7], (2 << 20) + 3).unwrap();
+        f.write_all_at(&z, (2 << 20) + 64).unwrap();
+        drop(f);
+
+        let path = wal::segment_path(t.path(), 1);
+        let full = fs::read(&path).unwrap();
+        let (bytes, len) = read_segment(&path).unwrap();
+        assert_eq!(len, full.len());
+        assert!(bytes.len() < full.len() - (900 << 10), "zero tail not kept");
+        let header = FileHeader::decode(&bytes).unwrap();
+        let seg = Segment {
+            seq: 1,
+            path,
+            bytes,
+            len,
+            header,
+        };
+
+        let old = |at: usize| match wal::read_frame(&full, at, 1, salt) {
+            Ok(f) => Ok((f.rev, f.end)),
+            Err(b) => Err(b),
+        };
+        let mut checked = 0;
+        // Every offset around each frame, the garbage and the cut, plus the file end.
+        let near = |c: usize| c.saturating_sub(300).max(HEADER_LEN)..c + 6000;
+        let offsets = [HEADER_LEN, across, (2 << 20) + 3, seg.bytes.len()]
+            .into_iter()
+            .flat_map(near)
+            .chain([full.len() - 8, full.len() - 3]);
+        for at in offsets {
+            let new = seg.frame_at(at).map(|f| (f.rev, f.end));
+            assert_eq!(new, old(at), "frame at {at}");
+            if at % 61 == 0 {
+                let all = full[at..].iter().all(|&b| b == 0);
+                assert_eq!(seg.zeros_from(at), all, "zeros from {at}");
+            }
+            checked += usize::from(new.is_ok());
+        }
+        assert_eq!(checked, 4, "a, z, b and the last z parse");
+        let old_find = |from: usize| {
+            (from..full.len() - 8).find(|&at| {
+                full[at..at + 8] != [0; 8] && wal::read_frame(&full, at, 1, salt).is_ok()
+            })
+        };
+        for from in [HEADER_LEN, HEADER_LEN + 1, across + 1, (2 << 20) + 1] {
+            assert_eq!(find_frame(&seg, from), old_find(from), "find from {from}");
+        }
+    }
 }

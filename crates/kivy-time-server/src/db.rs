@@ -94,23 +94,28 @@ pub fn open(cfg: &Config, recovery: RecoveryMode) -> Result<(Db, Vec<RecoveryRep
     )
 }
 
-/// Resident memory of this process (`VmRSS` in `/proc/self/status`).
+/// Anonymous resident memory of this process (`RssAnon` in
+/// `/proc/self/status`, Linux 4.5+): heap and stacks, what the kernel can't
+/// drop. File pages (the binary, page cache) are left out.
 #[must_use]
-pub fn rss_bytes() -> Option<u64> {
-    let s = std::fs::read_to_string("/proc/self/status").ok()?;
-    let kb = s.lines().find_map(|l| l.strip_prefix("VmRSS:"))?;
-    kb.trim()
-        .strip_suffix("kB")?
-        .trim()
-        .parse::<u64>()
-        .ok()
-        .map(|k| k * 1024)
+pub fn anon_rss_bytes() -> Option<u64> {
+    status_kb(
+        &std::fs::read_to_string("/proc/self/status").ok()?,
+        "RssAnon:",
+    )
+    .map(|k| k * 1024)
 }
 
-/// Enforces `limits.memory_budget_bytes` (`0` = off): samples resident memory
-/// every 100 ms and, while it is over, has `Db::route` refuse ops that add
+/// The `kB` value of `field` (e.g. `"RssAnon:"`) in `/proc/<pid>/status` text.
+fn status_kb(status: &str, field: &str) -> Option<u64> {
+    let v = status.lines().find_map(|l| l.strip_prefix(field))?;
+    v.trim().strip_suffix("kB")?.trim().parse().ok()
+}
+
+/// Enforces `limits.memory_budget_bytes` (`0` = off): samples anonymous
+/// resident memory every 100 ms and, while it is over, has `Db::route` refuse ops that add
 /// data with `OVERLOADED`.
-// ponytail: whole-process RSS (allocator caches count too); per-shard byte
+// ponytail: whole-process anonymous RSS (allocator caches count too); per-shard byte
 // accounting if the budget needs to be exact.
 pub fn enforce_memory_budget(db: &std::sync::Arc<Db>, budget: u64) {
     use std::sync::atomic::Ordering;
@@ -122,23 +127,23 @@ pub fn enforce_memory_budget(db: &std::sync::Arc<Db>, budget: u64) {
         let mut tick = tokio::time::interval(Duration::from_millis(100));
         loop {
             tick.tick().await;
-            let Some(rss) = rss_bytes() else {
+            let Some(anon_rss) = anon_rss_bytes() else {
                 tracing::warn!(
-                    "limits.memory_budget_bytes: can't read /proc/self/status; not enforced"
+                    "limits.memory_budget_bytes: can't read RssAnon from /proc/self/status; not enforced"
                 );
                 return;
             };
-            let over = rss > budget;
+            let over = anon_rss > budget;
             if flag.swap(over, Ordering::Relaxed) != over {
                 if over {
                     tracing::warn!(
-                        rss,
+                        anon_rss,
                         budget,
                         "over limits.memory_budget_bytes: refusing writes that add data"
                     );
                 } else {
                     tracing::info!(
-                        rss,
+                        anon_rss,
                         budget,
                         "back under limits.memory_budget_bytes: writes accepted"
                     );
@@ -178,4 +183,18 @@ pub fn sweep_periodically(db: &std::sync::Arc<Db>, every_secs: u64) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::status_kb;
+
+    #[test]
+    fn reads_kb_fields_from_proc_status() {
+        let s = "Name:\tkivy-time\nVmRSS:\t  2101248 kB\nRssAnon:\t    10076 kB\nRssFile:\t  2091172 kB\n";
+        assert_eq!(status_kb(s, "RssAnon:"), Some(10076));
+        assert_eq!(status_kb(s, "VmRSS:"), Some(2_101_248));
+        assert_eq!(status_kb("Name:\tx\n", "RssAnon:"), None);
+        assert_eq!(status_kb("RssAnon:\t12 MB\n", "RssAnon:"), None);
+    }
 }
