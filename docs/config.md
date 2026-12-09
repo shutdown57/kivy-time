@@ -146,7 +146,7 @@ Durations and sizes are plain integers, with the unit in the key name (`_ms`, `_
 | `sse_keepalive_secs` | `15` | Interval of SSE keep-alive comments. |
 | `sse_retry_ms` | `3000` | The `retry:` sent to SSE clients. |
 | `idempotency_ttl_secs` | `86400` | How long a response to a request with an `Idempotency-Key` is kept for replays. |
-| `metrics_public` | `true` | Serve `/metrics` without a token. With `false` it needs the `admin` scope. |
+| `metrics_public` | `true` | Serve `/metrics` without a token. With `false`, `/metrics` is not served (404); use `GET /v1/admin/metrics`, which needs the `admin` scope and is there either way. |
 | `allowed_origins` | `[]` | Browser origins allowed by CORS and by the WebSocket `Origin` check, e.g. `["https://app.example.com"]`; `"*"` allows any. Requests without `Origin` (non-browser clients) are not affected. |
 | `compression` | `true` | gzip responses for clients that accept it. Event streams are never compressed. |
 | `tls_cert` | unset | PEM certificate chain: serve HTTPS. Needs `tls_key`. Both files are read again on SIGHUP. |
@@ -242,7 +242,7 @@ Commands run for matching events (docs/webhooks.md). Each `[[hooks]]` table is o
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | `true` | Export Prometheus metrics. The list is in [operations.md](operations.md). |
+| `enabled` | `true` | Export Prometheus metrics at `/metrics` (while `http.metrics_public` is on) and `/v1/admin/metrics` (`admin` scope). With `false`, both return 404. The list is in [operations.md](operations.md). |
 
 ## Validation
 
