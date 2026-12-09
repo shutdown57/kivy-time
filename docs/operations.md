@@ -62,8 +62,8 @@ groups:
 
 The process itself: watch `kivy_time_memory_anon_bytes` against
 `limits.memory_budget_bytes`, and disk space under the data directory.
-Startup memory does not grow with the WAL: recovery maps segments read-only
-instead of copying them to the heap. Fire lateness and slow requests are logged,
+Startup memory does not grow with the WAL's preallocated size: recovery
+keeps only the written part of each segment in memory. Fire lateness and slow requests are logged,
 not exported as metrics (see below).
 
 ## Logging
