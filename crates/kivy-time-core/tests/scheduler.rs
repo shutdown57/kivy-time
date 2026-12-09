@@ -23,6 +23,16 @@ fn alone() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// A data dir on tmpfs (`/dev/shm`) when there is one. These tests time the
+/// scheduler, not the disk: on a CI runner's disk one fsync can pass
+/// `durability.max_unflushed_age_ms` (100 ms), and then writers (fires too)
+/// stall behind it. Disk stalls are covered by the durability tests.
+fn tmp() -> tempfile::TempDir {
+    tempfile::tempdir_in("/dev/shm")
+        .or_else(|_| tempfile::tempdir())
+        .unwrap()
+}
+
 fn engine() -> kivy_time_core::Engine {
     if std::env::var("KIVY_TIME_TEST_ENGINE").as_deref() == Ok("fjall") {
         kivy_time_core::Engine::Fjall
@@ -77,7 +87,7 @@ fn collect(sub: &mut Subscription, n: usize, wait: Duration) -> Vec<Arc<Event>> 
 #[test]
 fn fires_on_time_and_repeats() {
     let _alone = alone();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tmp();
     let (db, _) = Db::open(dir.path(), 2, &cfg(Some(SchedulerConfig::default()))).unwrap();
     let mut sub = db.subscribe(Filter::Prefix("".into()), 1024, Overflow::Disconnect);
     let now = Nanos::now().0;
@@ -117,7 +127,7 @@ fn fires_on_time_and_repeats() {
 #[test]
 fn clock_jumps() {
     let _alone = alone();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tmp();
     let t0 = Nanos::now().0;
     let clock = Arc::new(TestClock::new(Nanos(t0)));
     let sc = SchedulerConfig {
@@ -153,7 +163,7 @@ fn clock_jumps() {
 #[test]
 fn startup_catch_up() {
     let _alone = alone();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tmp();
     let now = Nanos::now().0;
     {
         let (db, _) = Db::open(dir.path(), 1, &cfg(None)).unwrap();
@@ -219,7 +229,7 @@ fn startup_catch_up() {
 fn burst_same_nanosecond() {
     let _alone = alone();
     let n = 100_000;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tmp();
     let (db, _) = Db::open(dir.path(), 4, &cfg(Some(SchedulerConfig::default()))).unwrap();
     let mut sub = db.subscribe(Filter::Prefix("".into()), n + 1, Overflow::Disconnect);
     // Every write must land before the due time. Debug builds on shared CI
@@ -249,7 +259,7 @@ fn burst_same_nanosecond() {
 
 /// Fire-decision lateness for `n` events at random nanosecond times.
 fn lateness(n: usize, spread_ms: i64) -> (i64, i64, i64) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tmp();
     let (db, _) = Db::open(dir.path(), 2, &cfg(Some(SchedulerConfig::default()))).unwrap();
     let mut sub = db.subscribe(Filter::Prefix("".into()), n + 1, Overflow::Disconnect);
     let start = Nanos::now().0 + 300 * MS;
@@ -316,7 +326,7 @@ fn lateness_10k() {
 #[test]
 fn no_lost_wakeups() {
     let _alone = alone();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tmp();
     let (db, _) = Db::open(dir.path(), 4, &cfg(Some(SchedulerConfig::default()))).unwrap();
     let n = 4 * 500;
     let mut sub = db.subscribe(Filter::Prefix("w".into()), n + 1, Overflow::Disconnect);
