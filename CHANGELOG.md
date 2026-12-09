@@ -7,6 +7,22 @@ HTTP API versions are stated per release ([docs/versioning.md](docs/versioning.m
 
 ## [Unreleased]
 
+## [0.1.1](https://github.com/shutdown57/kivy-time/compare/v0.1.0...v0.1.1) - 2026-12-09
+
+### Fixed
+
+- keep WAL segments' preallocated zeros out of memory on recovery ([#5](https://github.com/shutdown57/kivy-time/pull/5))
+- *(ci)* rustfmt, example timeouts, scheduler test lead time
+- *(ci)* green main
+- *(http)* don't log a long poll's wait as a slow request
+- rename follow-ups and doc corrections
+
+### Other
+
+- update Cargo.lock dependencies
+- [**breaking**] rename the project from loop to kivy-time
+- *(release)* version-safe releases
+
 ## [0.1.0] - 2026-12-08
 
 First release: protocol 1, on-disk format 1, HTTP API v1.
