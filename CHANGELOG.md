@@ -11,17 +11,12 @@ HTTP API versions are stated per release ([docs/versioning.md](docs/versioning.m
 
 ### Fixed
 
-- keep WAL segments' preallocated zeros out of memory on recovery ([#5](https://github.com/shutdown57/kivy-time/pull/5))
-- *(ci)* rustfmt, example timeouts, scheduler test lead time
-- *(ci)* green main
-- *(http)* don't log a long poll's wait as a slow request
-- rename follow-ups and doc corrections
+- Writes are no longer refused with `OVERLOADED` for seconds after every start when `limits.memory_budget_bytes` is set. WAL recovery used to hold every segment in memory, preallocated zeros included, on all shards at once (about 2 GiB for 16 shards), which could also get the process OOM-killed at startup under a cgroup limit. It now keeps only the written part of each segment ([#5](https://github.com/shutdown57/kivy-time/pull/5)).
+- `limits.memory_budget_bytes` counts anonymous memory (`RssAnon`) instead of `VmRSS` ([#5](https://github.com/shutdown57/kivy-time/pull/5)).
 
-### Other
+### Added
 
-- update Cargo.lock dependencies
-- [**breaking**] rename the project from loop to kivy-time
-- *(release)* version-safe releases
+- Metrics `kivy_time_memory_anon_bytes` and `kivy_time_memory_over_budget`, and a `KivyTimeOverMemoryBudget` alert example in docs/operations.md ([#5](https://github.com/shutdown57/kivy-time/pull/5)).
 
 ## [0.1.0] - 2026-12-08
 
