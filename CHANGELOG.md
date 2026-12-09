@@ -7,6 +7,17 @@ HTTP API versions are stated per release ([docs/versioning.md](docs/versioning.m
 
 ## [Unreleased]
 
+## [0.1.1](https://github.com/shutdown57/kivy-time/compare/v0.1.0...v0.1.1) - 2026-12-09
+
+### Fixed
+
+- Writes are no longer refused with `OVERLOADED` for seconds after every start when `limits.memory_budget_bytes` is set. WAL recovery used to hold every segment in memory, preallocated zeros included, on all shards at once (about 2 GiB for 16 shards), which could also get the process OOM-killed at startup under a cgroup limit. It now keeps only the written part of each segment ([#5](https://github.com/shutdown57/kivy-time/pull/5)).
+- `limits.memory_budget_bytes` counts anonymous memory (`RssAnon`) instead of `VmRSS` ([#5](https://github.com/shutdown57/kivy-time/pull/5)).
+
+### Added
+
+- Metrics `kivy_time_memory_anon_bytes` and `kivy_time_memory_over_budget`, and a `KivyTimeOverMemoryBudget` alert example in docs/operations.md ([#5](https://github.com/shutdown57/kivy-time/pull/5)).
+
 ## [0.1.0] - 2026-12-08
 
 First release: protocol 1, on-disk format 1, HTTP API v1.
