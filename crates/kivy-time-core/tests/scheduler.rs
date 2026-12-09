@@ -14,6 +14,15 @@ use kivy_time_core::{
 const MS: i64 = 1_000_000;
 
 /// `KIVY_TIME_TEST_ENGINE=fjall` runs these tests on the fjall engine.
+/// These tests measure lateness: under plain `cargo test` (threads within
+/// one binary) they run one at a time, not beside each other. nextest runs
+/// each in its own process and isolates the timing ones (.config/nextest.toml).
+fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn engine() -> kivy_time_core::Engine {
     if std::env::var("KIVY_TIME_TEST_ENGINE").as_deref() == Ok("fjall") {
         kivy_time_core::Engine::Fjall
@@ -67,6 +76,7 @@ fn collect(sub: &mut Subscription, n: usize, wait: Duration) -> Vec<Arc<Event>> 
 
 #[test]
 fn fires_on_time_and_repeats() {
+    let _alone = alone();
     let dir = tempfile::tempdir().unwrap();
     let (db, _) = Db::open(dir.path(), 2, &cfg(Some(SchedulerConfig::default()))).unwrap();
     let mut sub = db.subscribe(Filter::Prefix("".into()), 1024, Overflow::Disconnect);
@@ -106,6 +116,7 @@ fn fires_on_time_and_repeats() {
 
 #[test]
 fn clock_jumps() {
+    let _alone = alone();
     let dir = tempfile::tempdir().unwrap();
     let t0 = Nanos::now().0;
     let clock = Arc::new(TestClock::new(Nanos(t0)));
@@ -141,6 +152,7 @@ fn clock_jumps() {
 
 #[test]
 fn startup_catch_up() {
+    let _alone = alone();
     let dir = tempfile::tempdir().unwrap();
     let now = Nanos::now().0;
     {
@@ -205,6 +217,7 @@ fn startup_catch_up() {
 
 #[test]
 fn burst_same_nanosecond() {
+    let _alone = alone();
     let n = 100_000;
     let dir = tempfile::tempdir().unwrap();
     let (db, _) = Db::open(dir.path(), 4, &cfg(Some(SchedulerConfig::default()))).unwrap();
@@ -279,6 +292,7 @@ fn lateness(n: usize, spread_ms: i64) -> (i64, i64, i64) {
 
 #[test]
 fn lateness_smoke() {
+    let _alone = alone();
     let (p50, p99, max) = lateness(1000, 1000);
     eprintln!("lateness (1k): p50 {p50} ns, p99 {p99} ns, max {max} ns");
     // A smoke test: catches a scheduler that is tens of milliseconds late.
@@ -292,6 +306,7 @@ fn lateness_smoke() {
 #[test]
 #[ignore = "timing report; run in release"]
 fn lateness_10k() {
+    let _alone = alone();
     let (p50, p99, max) = lateness(10_000, 5000);
     eprintln!("lateness (10k over 5 s): p50 {p50} ns, p99 {p99} ns, max {max} ns");
 }
@@ -300,6 +315,7 @@ fn lateness_10k() {
 /// scheduler peeks and re-arms: a lost wake would fire ~10 s late.
 #[test]
 fn no_lost_wakeups() {
+    let _alone = alone();
     let dir = tempfile::tempdir().unwrap();
     let (db, _) = Db::open(dir.path(), 4, &cfg(Some(SchedulerConfig::default()))).unwrap();
     let n = 4 * 500;
