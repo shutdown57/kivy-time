@@ -23,6 +23,7 @@ class Page(HTMLParser):
         super().__init__()
         self.ids = set()
         self.references = set()
+        self.canonicals = []
         self.feed(path.read_text(encoding="utf-8"))
         self.close()
 
@@ -32,6 +33,8 @@ class Page(HTMLParser):
             self.ids.add(attrs["id"])
         if tag in ("a", "link") and attrs.get("href"):
             kind = attrs.get("rel", "asset") if tag == "link" else "link"
+            if kind == "canonical":
+                self.canonicals.append(attrs["href"])
             if kind not in ("preconnect", "dns-prefetch"):
                 self.references.add((kind, attrs["href"]))
         if tag in ("script", "img", "source", "video", "audio") and attrs.get("src"):
@@ -66,8 +69,14 @@ for path, page in pages.items():
         relative = relative.removesuffix("index.html")
     url = f"{ORIGIN}{BASE.rstrip('/')}/{relative}"
     if SITE_URL and path.name == "index.html" and (not relative or relative.startswith(("docs/", "api/"))):
-        if ("canonical", url) not in page.references:
-            problems.add(f"{relative or '/'}: missing canonical {url}")
+        if len(page.canonicals) != 1:
+            problems.add(f"{relative or '/'}: expected one canonical, found {len(page.canonicals)}")
+        else:
+            canonical = urlsplit(page.canonicals[0])
+            if (f"{canonical.scheme}://{canonical.netloc}" != ORIGIN
+                    or canonical.query or canonical.fragment
+                    or unquote(canonical.path).removesuffix("/") != urlsplit(url).path.removesuffix("/")):
+                problems.add(f"{relative or '/'}: invalid canonical {page.canonicals[0]}")
     for kind, ref in page.references:
         # Scalar and the docs use fragments to link to sections of rendered pages.
         resolved = urlsplit(urljoin(url, ref))

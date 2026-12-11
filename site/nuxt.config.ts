@@ -23,6 +23,7 @@ export default defineNuxtConfig({
   },
   // The host origin comes from CI. Nuxt adds the application path.
   sitemap: { enabled: Boolean(siteURL) },
+  robots: { robotsTxt: baseURL === '/' },
   content: { build: { markdown: { highlight: { langs: ['toml', 'rust', 'python', 'ini'] } } } },
   scalar: {
     content: JSON.parse(readFileSync(`${DOCS}/openapi.json`, 'utf8')),
@@ -30,7 +31,6 @@ export default defineNuxtConfig({
     metaData: { title: 'HTTP API - kivy-time' },
     // A plain reference: no Scalar toolbar, developer tools, AI agent,
     // telemetry or fonts from Scalar's CDN.
-    showToolbar: 'never',
     showDeveloperTools: 'never',
     agent: { disabled: true },
     telemetry: false,
