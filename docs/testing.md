@@ -117,10 +117,21 @@ just site-dev   # http://localhost:3000, reloads when docs/ changes
   GitHub links, `openapi.json` becomes the API reference at `/api`. A link the
   site can't map fails the build.
 - **Diagrams.** A ` ```mermaid ` block is drawn as a diagram.
-- **Check.** `site/check.py` fails when a page is missing or an internal link
-  or `#anchor` in the built site doesn't resolve. The `site` workflow runs the
-  build and the check when `docs/` or `site/` changes, and keeps the result as
-  an artifact. Nothing is deployed.
+- **Check.** `site/check.py` checks generated pages, links, anchors, and local
+  assets. CI builds under `/kivy-time/`, the project path on GitHub Pages.
+
+The [public documentation site](https://shutdown57.github.io/kivy-time/) is
+published by the `site` workflow after docs or site changes reach `main`.
+Pull requests run the same build and check.
+
+To set up publishing, select **GitHub Actions** as the source in **Settings →
+Pages** and restrict the `github-pages` deployment environment to `main`. For
+the first deployment or a retry, open **Actions → site → Run workflow** and
+select `main`. After a successful run, use the deployment URL to open and
+reload a nested docs page and an API operation. Check search, a Mermaid
+diagram, `/kivy-time/sitemap.xml`, and the HTTP 404 response for a missing
+page. To roll back, revert the docs or site change on `main` and let CI publish
+the resulting build.
 
 ## Changing formats
 

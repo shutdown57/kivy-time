@@ -3,6 +3,6 @@ export default defineAppConfig({
   // "Edit on GitHub" link to docs/<page>.md instead.
   github: false,
   socials: { github: 'https://github.com/shutdown57/kivy-time' },
-  header: { title: 'kivy-time', logo: { favicon: '/favicon.svg' } },
+  header: { title: 'kivy-time' },
   toc: { bottom: { links: [{ icon: 'i-lucide-braces', label: 'HTTP API reference', to: '/api' }] } },
 })

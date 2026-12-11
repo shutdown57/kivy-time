@@ -4,6 +4,8 @@ A temporal key/value database: each key maps to a time (plus an optional typed v
 
 Status: pre-release. See [plan.md](plan.md) for the roadmap.
 
+[Documentation site](https://shutdown57.github.io/kivy-time/) · [Documentation on GitHub](docs/README.md)
+
 ## Quickstart
 
 ```sh
@@ -24,7 +26,7 @@ curl -X PUT localhost:7170/v1/keys/invoices%2F43 -H 'content-type: application/j
 curl -N 'localhost:7170/v1/watch?filter=invoices/*'
 ```
 
-More: [the documentation](docs/README.md) (start with [getting started](docs/getting-started.md)), [examples/](examples/) (Rust, Python, Node, shell). Reference: [CLI](docs/cli.md), [config](docs/config.md), [HTTP](docs/http.md), [RESP](docs/resp.md), [socket protocol](docs/protocol.md), [time formats](docs/formats.md), [schedules](docs/cron.md), [events](docs/events.md), [webhooks](docs/webhooks.md), [durability](docs/durability.md), [operations](docs/operations.md) (systemd, Docker, metrics), [security](docs/security.md).
+See [getting started](docs/getting-started.md) and [examples](examples/) in Rust, Python, Node, and shell. Reference pages cover the [CLI](docs/cli.md), [config](docs/config.md), [HTTP](docs/http.md), [RESP](docs/resp.md), [socket protocol](docs/protocol.md), [time formats](docs/formats.md), [schedules](docs/cron.md), [events](docs/events.md), [webhooks](docs/webhooks.md), [durability](docs/durability.md), [operations](docs/operations.md) (systemd, Docker, metrics), and [security](docs/security.md).
 
 ## Known limits
 
