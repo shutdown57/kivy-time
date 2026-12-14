@@ -7,6 +7,16 @@ HTTP API versions are stated per release ([docs/versioning.md](docs/versioning.m
 
 ## [Unreleased]
 
+## [0.1.2](https://github.com/shutdown57/kivy-time/compare/v0.1.1...v0.1.2) - 2026-12-14
+
+### Fixed
+
+- *(core)* cron occurrences are whole seconds
+
+### Other
+
+- fix four flaky tests at their cause ([#7](https://github.com/shutdown57/kivy-time/pull/7))
+
 ## [0.1.1](https://github.com/shutdown57/kivy-time/compare/v0.1.0...v0.1.1) - 2026-12-09
 
 ### Fixed
