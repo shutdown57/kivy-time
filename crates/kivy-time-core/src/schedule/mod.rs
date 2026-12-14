@@ -31,7 +31,7 @@ pub enum Schedule {
     Calendar(Span, TimeZone),
     /// A fixed time on some weekdays (bits 0..=6, Sunday = 0).
     Weekdays(u8, Time, TimeZone),
-    /// A cron expression; occurrences keep the anchor's sub-second offset.
+    /// A cron expression; occurrences are whole seconds.
     Cron(Box<Cron>, TimeZone),
 }
 
@@ -85,8 +85,8 @@ impl Schedule {
     }
 
     /// The first occurrence strictly after `after`. `anchor` is the first
-    /// due time (it sets the phase of `Every`/`Calendar` and the sub-second
-    /// offset of `Cron`). `None` when there is none (within 400 years for cron).
+    /// due time (it sets the phase of `Every`/`Calendar`; `Cron` ignores it).
+    /// `None` when there is none (within 400 years for cron).
     #[must_use]
     pub fn next_after(&self, anchor: Nanos, after: Nanos) -> Option<Nanos> {
         match self {
@@ -109,7 +109,9 @@ impl Schedule {
                 );
                 cron_next(&c, tz, i64::from(time.subsec_nanosecond()), after)
             }
-            Schedule::Cron(c, tz) => cron_next(c, tz, anchor.0.rem_euclid(1_000_000_000), after),
+            // Cron fields name whole wall-clock seconds. The anchor is the
+            // write's `start` or `now`, so its nanoseconds mean nothing here.
+            Schedule::Cron(c, tz) => cron_next(c, tz, 0, after),
         }
     }
 
