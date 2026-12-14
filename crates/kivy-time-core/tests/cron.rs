@@ -330,7 +330,7 @@ fn dst_berlin_and_sydney() {
 }
 
 #[test]
-fn cron_keeps_the_anchor_sub_second_offset() {
+fn cron_occurrences_are_whole_seconds() {
     let s = Schedule::Cron(
         Box::new(Cron::parse("*/10 * * * * *").unwrap()),
         TimeZone::UTC,
@@ -338,15 +338,25 @@ fn cron_keeps_the_anchor_sub_second_offset() {
     let anchor = at("2026-01-01T00:00:00.25Z");
     assert_eq!(
         next_n(&s, anchor, "2026-01-01T00:00:00.25Z", 2, &TimeZone::UTC),
-        [
-            "2026-01-01T00:00:10.250000000+00:00",
-            "2026-01-01T00:00:20.250000000+00:00"
-        ]
+        ["2026-01-01T00:00:10+00:00", "2026-01-01T00:00:20+00:00"]
     );
-    // Just before an occurrence still finds it.
+    // Strictly after: from just past an occurrence, the next one.
     assert_eq!(
         next_n(&s, anchor, "2026-01-01T00:00:10.2Z", 1, &TimeZone::UTC),
-        ["2026-01-01T00:00:10.250000000+00:00"]
+        ["2026-01-01T00:00:20+00:00"]
+    );
+    // Daily cron written at a random nanosecond (the reported bug).
+    let daily = Schedule::Cron(Box::new(Cron::parse("0 3 * * *").unwrap()), TimeZone::UTC);
+    let written = at("2026-12-14T09:29:30.142328065Z");
+    assert_eq!(
+        next_n(
+            &daily,
+            written,
+            "2026-12-14T09:29:30.142328065Z",
+            1,
+            &TimeZone::UTC
+        ),
+        ["2026-12-15T03:00:00+00:00"]
     );
 }
 

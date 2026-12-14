@@ -82,7 +82,7 @@ pub struct Repeat {
     pub limits: Limits,
     /// Used when the server starts after missing occurrences.
     pub catch_up: CatchUp,
-    /// The first due time (phase of `every`/`calendar`, sub-second offset of cron).
+    /// The schedule's start (phase of `every`/`calendar`; cron ignores it).
     pub anchor: Nanos,
     /// Occurrences fired so far (for `limits.count`).
     pub fired: u64,

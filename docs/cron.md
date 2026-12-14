@@ -40,7 +40,8 @@ space; `Every 1h` is read as a (bad) cron expression.
 ```
 
 With 5 fields the second is 0. With 6, the first field is the second.
-Occurrences keep the sub-second part of the first due time.
+Occurrences are whole seconds, whatever the sub-second part of the write's
+start time.
 
 | Field | Values | Specials |
 |-------|--------|----------|

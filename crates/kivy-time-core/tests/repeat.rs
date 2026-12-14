@@ -255,8 +255,8 @@ fn schedule_survives_restart() {
         );
         s.durability().wait(rev).unwrap();
         s.snapshot_now().unwrap();
-        // Cron occurrences keep the anchor's sub-second offset (1 ms).
-        let items = vec![(k("r"), Nanos(5 * S + NOW.0), 0)];
+        // Cron occurrences are whole seconds, whatever NOW's 1 ms.
+        let items = vec![(k("r"), Nanos(5 * S), 0)];
         let rev = s.apply(
             &mut vec![Op::Fire {
                 items,
