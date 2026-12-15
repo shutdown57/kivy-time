@@ -11,7 +11,7 @@
 # and uses std I/O (storage.io_uring is off by default anyway).
 # Base images are pinned by digest; Dependabot (.github/dependabot.yml) bumps them.
 
-FROM lukemathwalker/cargo-chef:0.1.78-rust-1.100.1-alpine3.24@sha256:315132933502dc191eeb673883ed3d8ea89828d03f614c60b4fd7c1044c24620 AS chef
+FROM lukemathwalker/cargo-chef:0.1.78-rust-1.100.1-alpine3.24@sha256:a7945ca573f690174afe26b575b5838f2dca94e5a444c6da3e9d0a7a554fe8ee AS chef
 RUN apk add --no-cache build-base
 WORKDIR /src
 
