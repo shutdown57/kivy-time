@@ -11,7 +11,7 @@
 # and uses std I/O (storage.io_uring is off by default anyway).
 # Base images are pinned by digest; Dependabot (.github/dependabot.yml) bumps them.
 
-FROM lukemathwalker/cargo-chef:0.1.78-rust-1.100.1-alpine3.24@sha256:315132933502dc191eeb673883ed3d8ea89828d03f614c60b4fd7c1044c24620 AS chef
+FROM lukemathwalker/cargo-chef:0.1.79-rust-1.100.1-alpine3.25@sha256:efb07d69acd25ca09e810564f4c402d4383683337e95685c49ae118626995d8e AS chef
 RUN apk add --no-cache build-base
 WORKDIR /src
 
@@ -28,7 +28,7 @@ RUN cargo build --release --locked -p kivy-time-cli --features kivy-time-cli/mim
     && strip target/release/kivy-time \
     && mkdir /data
 
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS alpine
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS alpine
 # apk upgrade: security fixes land before the next base-image digest does.
 # ca-certificates: HTTPS webhooks verify against the system roots. No tzdata
 # needed: the binary bundles the tz database.
@@ -50,7 +50,7 @@ HEALTHCHECK --interval=10s --timeout=3s --start-period=30s CMD ["kivy-time", "he
 ENTRYPOINT ["kivy-time"]
 CMD ["serve"]
 
-FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab AS distroless
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 AS distroless
 COPY --from=builder /src/target/release/kivy-time /usr/local/bin/kivy-time
 COPY --from=builder --chown=65532:65532 /data /data
 LABEL org.opencontainers.image.title="kivy-time" \
