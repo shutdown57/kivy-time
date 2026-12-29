@@ -3,6 +3,10 @@
 # crates.io yet (git_only): versions come from git tags.
 [workspace]
 git_only = true
+# Every crate is released under the CLI's tag. Without this, release-plz looks
+# for kivy-time-core-v<version> and the like, finds none, and lists those
+# crates' whole history in every changelog.
+git_tag_name = "v{{ version }}"
 git_tag_enable = false
 git_release_enable = false
 changelog_update = false
@@ -12,7 +16,6 @@ semver_check = false
 # One version, one tag and one changelog for the whole workspace.
 [[package]]
 name = "kivy-time-cli"
-git_tag_name = "v{{ version }}"
 git_tag_enable = true
 changelog_update = true
 changelog_path = "CHANGELOG.md"
