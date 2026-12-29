@@ -5,16 +5,16 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.1"
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 publish = false
 repository = "https://github.com/shutdown57/kivy-time"
 
 [workspace.dependencies]
 stateright = { version = "0.31", default-features = false }
-mimalloc = { version = "0.1", default-features = false }
+mimalloc = { version = "3.7", default-features = false }
 io-uring = "0.7"
-quick_cache = "0.6"
+quick_cache = "1"
 fjall = { version = "3.1", default-features = false, features = ["lz4"] }
 jiff = { version = "1.1", features = ["tzdb-bundle-always"] }
 thiserror = "2"
@@ -60,7 +60,7 @@ rustls-pki-types = { version = "1.16", features = ["std"] }
 utoipa = { version = "6", features = ["axum_extras"] }
 utoipa-axum = "0.3"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
-tokio-tungstenite = "0.29"
+tokio-tungstenite = "0.30"
 redis = { version = "1.8", default-features = false }
 
 [workspace.lints.rust]

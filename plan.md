@@ -40,7 +40,7 @@ This plan covers the whole project, from an empty folder to a released, document
 | Values | `none|string|int|float|bool|json|bytes` per entry |
 | Events | plain watch = best-effort, bounded per subscriber; durable subscriptions = at-least-once from a retained log, with ack/nack/backoff/claim/consumer groups; webhooks (Standard Webhooks); hooks; Redis pub/sub (plain) and Redis Streams-style reads (durable) |
 | Clock | Time stored as POSIX time (`Nanos`, leap seconds not counted); events fire on `CLOCK_REALTIME`; lateness is also measured on `CLOCK_MONOTONIC` |
-| Toolchain | Rust stable pinned in `rust-toolchain.toml` (updated each release); `rust-version = "1.90"` (minimum supported version, set by fjall); edition 2024; workspace `resolver = "3"` |
+| Toolchain | Rust stable pinned in `rust-toolchain.toml` (updated each release); `rust-version = "1.95"` (minimum supported version, set by quick_cache); edition 2024; workspace `resolver = "3"` |
 | Errors | `thiserror` in libraries, `anyhow` in binaries; one shared error-code table; HTTP errors use RFC 9457 Problem Details |
 | License | MIT OR Apache-2.0 (dual). Dependency `imbl` is MPL-2.0 (allowed in deny.toml; using it as a library doesn't change our license) |
 | CI / release | GitHub Actions; `dist` builds release binaries, `release-plz` handles versions and the changelog; Docker images on ghcr.io |
@@ -108,7 +108,7 @@ kivy-time/
 | webhooks | reqwest 0.13 (rustls default, custom DNS resolver), hmac 0.13 + sha2 0.11, base64 |
 | logging / metrics | tracing 0.1, tracing-subscriber ≥ 0.3.23, tracing-appender 0.2, tracing-journald 0.3, metrics 0.25 + metrics-exporter-prometheus 0.19; feature `otel`: tracing-opentelemetry 0.34 + opentelemetry-otlp 0.33 |
 | storage | fjall 3.1 (feature `fjall`), io-uring 0.7 (feature `io-uring`) |
-| allocator | mimalloc 0.1 (always on for musl builds; on glibc if benchmarks show it helps) |
+| allocator | mimalloc 3.7 (always on for musl builds; on glibc if benchmarks show it helps) |
 | errors | thiserror 2, anyhow 1 |
 | testing | proptest 1.12, loom 0.7, shuttle 0.9, stateright 0.31, fail 0.5 (failpoints), tempfile 3, assert_cmd 2, criterion 0.8, gungraun 0.20 (CI benches), croner 5 (dev-only, as a cron test oracle) |
 | tooling | cargo-nextest, cargo-deny (also covers security advisories; no cargo-audit), cargo-llvm-cov, cargo-fuzz, cargo-semver-checks, cargo-shear, typos-cli, cargo-geiger, cargo-cyclonedx, cargo-auditable, dist, release-plz, just |
@@ -237,7 +237,7 @@ Each phase lists **Tasks** and **Done when**. Write the tests first, then the co
 
 ### P0: Repository and tooling
 - Workspace setup:
-  - workspace `Cargo.toml`: `resolver = "3"`, `[workspace.package]` (edition 2024, rust-version 1.90, license), `[workspace.dependencies]`
+  - workspace `Cargo.toml`: `resolver = "3"`, `[workspace.package]` (edition 2024, rust-version 1.95, license), `[workspace.dependencies]`
   - `[workspace.lints]`: `unsafe_code = "deny"` (allowed per module only in `scheduler/linux`, `wal/io_uring`, `fsutil`), `unsafe_op_in_unsafe_fn`, clippy pedantic subset
   - every crate sets `[lints] workspace = true`
 - Config files: `rust-toolchain.toml` (stable + rustfmt, clippy), `rustfmt.toml`, `.gitignore`
@@ -245,7 +245,7 @@ Each phase lists **Tasks** and **Done when**. Write the tests first, then the co
 - Crate stubs that compile: kivy-time-core, kivy-time-proto, kivy-time-server, kivy-time-cli (binary `kivy-time`), kivy-time-client.
 - Project files: README, LICENSE-MIT, LICENSE-APACHE.
 - `justfile`: `ci`, `lint`, `test` (nextest + `cargo test --doc`), `deny`. Each later phase adds its own recipes (`cov`, `fuzz`, `bench`, `e2e`, `crash`, `release-dry`).
-- `ci.yml`, run on push and PR: fmt, clippy `-D warnings`, nextest + doctests on x86_64 and `ubuntu-24.04-arm`, `cargo deny check`, an MSRV 1.90 build.
+- `ci.yml`, run on push and PR: fmt, clippy `-D warnings`, nextest + doctests on x86_64 and `ubuntu-24.04-arm`, `cargo deny check`, an MSRV 1.95 build.
 - Moved to P15 (rev 3): dist, release-plz, semver-checks, SBOM/auditable/attestations, typos, cargo-shear, llvm-cov, musl test job, CONTRIBUTING, SECURITY, CHANGELOG.
 - **Done when:** CI passes on the first push; `just ci` works locally.
 
@@ -1452,7 +1452,7 @@ Severity: C = critical, I = important. Each line lists the change and the findin
 - I: jiff `tzdb-bundle-always`; reuse jiff `friendly` ([jiff features](https://docs.rs/jiff/latest/jiff/#crate-features))
 - I: `resolver = "3"`, `[lints] workspace = true` ([cargo resolver](https://doc.rust-lang.org/cargo/reference/resolver.html#resolver-versions))
 - I: edition 2024 `set_var` is unsafe → env map ([edition guide](https://doc.rust-lang.org/edition-guide/rust-2024/))
-- I: MSRV 1.90 (set by fjall) + latest-stable CI job
+- I: MSRV 1.95 (set by quick_cache) + latest-stable CI job
 - I: dist + release-plz + semver-checks ([dist](https://opensource.axo.dev/cargo-dist/))
 - I: mimalloc always on for musl
 - I: Docker exec-form healthcheck, cargo-chef, seccomp note

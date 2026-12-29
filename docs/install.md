@@ -20,7 +20,7 @@ build attestation. The binaries are built with `cargo auditable` and the
 
 ## From source
 
-Needs Rust 1.90 or newer (`rust-toolchain.toml` pins stable):
+Needs Rust 1.95 or newer (`rust-toolchain.toml` pins stable):
 
 ```sh
 cargo install --locked --path crates/kivy-time-cli
