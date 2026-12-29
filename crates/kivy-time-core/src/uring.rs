@@ -33,6 +33,19 @@ fn disable(why: &io::Error) {
     }
 }
 
+fn setup() -> io::Result<IoUring> {
+    fail::fail_point!("uring-setup", |_| Err(io::Error::from_raw_os_error(1))); // EPERM
+    IoUring::new(8)
+}
+
+fn wait(ring: &IoUring) -> io::Result<usize> {
+    fail::fail_point!("uring-wait", |v| Err(match v.as_deref() {
+        Some("eintr") => io::Error::from(io::ErrorKind::Interrupted),
+        _ => io::Error::from_raw_os_error(16), // EBUSY
+    }));
+    ring.submit_and_wait(1)
+}
+
 /// Submits one entry and waits for it. `None`: io_uring is unavailable.
 fn run(e: &squeue::Entry) -> Option<io::Result<i32>> {
     if DISABLED.load(Ordering::Relaxed) {
@@ -41,11 +54,7 @@ fn run(e: &squeue::Entry) -> Option<io::Result<i32>> {
     RING.with(|r| {
         let mut r = r.borrow_mut();
         if r.is_none() {
-            let made = (|| {
-                fail::fail_point!("uring-setup", |_| Err(io::Error::from_raw_os_error(1))); // EPERM
-                IoUring::new(8)
-            })();
-            match made {
+            match setup() {
                 Ok(ring) => *r = Some(ring),
                 Err(err) => {
                     disable(&err);
@@ -61,14 +70,7 @@ fn run(e: &squeue::Entry) -> Option<io::Result<i32>> {
             return Some(Err(io::Error::other("io_uring submission queue full")));
         }
         loop {
-            let waited = (|| {
-                fail::fail_point!("uring-wait", |v| Err(match v.as_deref() {
-                    Some("eintr") => io::Error::from(io::ErrorKind::Interrupted),
-                    _ => io::Error::from_raw_os_error(16), // EBUSY
-                }));
-                ring.submit_and_wait(1)
-            })();
-            match waited {
+            match wait(ring) {
                 Ok(_) => break,
                 // A signal: the entry may already be in flight. Wait again.
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => {}

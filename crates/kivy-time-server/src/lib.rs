@@ -1,5 +1,9 @@
 //! The `kivy-time` server: configuration, logging, metrics and (from P8) frontends.
 
+// The nested SSE stream types pass rustc's default depth of 128, which newer
+// compilers warn about and will reject (rust-lang/rust#159228).
+#![recursion_limit = "256"]
+
 pub mod config;
 pub mod db;
 pub mod hooks;

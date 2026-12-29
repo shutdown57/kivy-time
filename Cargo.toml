@@ -5,16 +5,16 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.1"
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 publish = false
 repository = "https://github.com/shutdown57/kivy-time"
 
 [workspace.dependencies]
 stateright = { version = "0.31", default-features = false }
-mimalloc = { version = "0.1", default-features = false }
+mimalloc = { version = "3.7", default-features = false }
 io-uring = "0.7"
-quick_cache = "0.6"
+quick_cache = "1"
 fjall = { version = "3.1", default-features = false, features = ["lz4"] }
 jiff = { version = "1.1", features = ["tzdb-bundle-always"] }
 thiserror = "2"
@@ -43,15 +43,15 @@ fail = "0.5"
 tokio = { version = "1", default-features = false }
 criterion = "0.8"
 toml = "1.2"
-tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
-tracing-appender = "0.2.5"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter", "json"] }
+tracing-appender = "0.2.6"
 tracing-journald = "0.3.2"
 metrics = "0.25"
 metrics-exporter-prometheus = { version = "0.19", default-features = false }
 tempfile = "3"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "http2", "json", "query", "tokio", "matched-path", "ws"] }
-hyper-util = { version = "0.1.21", features = ["http1", "http2", "server", "server-auto", "server-graceful", "service", "tokio"] }
+hyper-util = { version = "0.1.22", features = ["http1", "http2", "server", "server-auto", "server-graceful", "service", "tokio"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 tower-service = "0.3"
 tower-http = { version = "0.7.1", features = ["cors", "compression-gzip"] }
@@ -60,7 +60,7 @@ rustls-pki-types = { version = "1.16", features = ["std"] }
 utoipa = { version = "6", features = ["axum_extras"] }
 utoipa-axum = "0.3"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
-tokio-tungstenite = "0.29"
+tokio-tungstenite = "0.30"
 redis = { version = "1.8", default-features = false }
 
 [workspace.lints.rust]

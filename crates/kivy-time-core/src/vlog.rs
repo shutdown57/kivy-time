@@ -427,3 +427,25 @@ pub(crate) fn retain(snap_dir: &Path, vlog: &Vlog, kept: &[u64], cutoff: u64) ->
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The cache splits its budget over its shards and drops a value that
+    /// doesn't fit one: a 1 MiB value must still fit.
+    #[test]
+    fn large_values_are_cached() {
+        let t = tempfile::tempdir().unwrap();
+        let v = Vlog::open(t.path()).unwrap();
+        let loc = Loc {
+            seg: 1,
+            off: 0,
+            len: 1 << 20,
+            crc: 0,
+            kind: 0,
+        };
+        v.cache.insert(loc, Value::str("x"));
+        assert!(v.cache.get(&loc).is_some());
+    }
+}

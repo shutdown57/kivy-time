@@ -23,10 +23,12 @@ d=(docker run --rm --network host -e KIVY_TIME_RESP -v "$PWD:/c:ro" -w /c)
 failed=0
 for c in "${CLIENTS[@]}"; do
   case $c in
-    redis-py) cmd=("${d[@]}" python:3.13-slim sh -c 'pip install -q --root-user-action=ignore redis && python redis_py.py') ;;
-    ioredis) cmd=("${d[@]}" node:24-slim sh -c 'cd /tmp && npm i -s ioredis@5 >/dev/null && cp /c/ioredis.mjs . && node ioredis.mjs') ;;
-    go-redis) cmd=("${d[@]}" golang:1.24 sh -c 'cp -r /c/go /tmp/g && cd /tmp/g && go mod tidy >/dev/null 2>&1 && go run .') ;;
-    jedis) cmd=("${d[@]}" maven:3-eclipse-temurin-21 sh -c 'cd /tmp && mvn -q dependency:copy -Dartifact=redis.clients:jedis:5.2.0 -DoutputDirectory=lib && mvn -q dependency:copy-dependencies -f "$(ls ~/.m2/repository/redis/clients/jedis/5.2.0/*.pom)" -DoutputDirectory=lib -DincludeScope=runtime && java -cp "lib/*" /c/jedis/Main.java') ;;
+    redis-py) cmd=("${d[@]}" python:3.14-slim sh -c 'pip install -q --root-user-action=ignore redis && python redis_py.py') ;;
+    ioredis) cmd=("${d[@]}" node:26-slim sh -c 'cd /tmp && npm i -s ioredis@5 >/dev/null && cp /c/ioredis.mjs . && node ioredis.mjs') ;;
+    go-redis) cmd=("${d[@]}" golang:1.26 sh -c 'cp -r /c/go /tmp/g && cd /tmp/g && go mod tidy >/dev/null 2>&1 && go run .') ;;
+    # Plugin and version spelled out: resolving the bare `dependency:` prefix
+    # needs an extra metadata lookup, which failed whenever Maven Central stalled.
+    jedis) cmd=("${d[@]}" maven:3-eclipse-temurin-25 sh -c 'cp /c/jedis/pom.xml /tmp && cd /tmp && for i in 1 2 3; do mvn -q -B org.apache.maven.plugins:maven-dependency-plugin:3.11.0:copy-dependencies -DoutputDirectory=lib -DincludeScope=runtime && break; [ $i = 3 ] && exit 1; sleep $((i * 10)); done; java -cp "lib/*" /c/jedis/Main.java') ;;
     redis-rs) cmd=("${d[@]}" rust:1 sh -c 'cp -r /c/rs /tmp/rs && cd /tmp/rs && cargo run -q') ;;
     *) echo "unknown client $c"; exit 2 ;;
   esac

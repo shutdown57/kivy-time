@@ -10,7 +10,7 @@ jobs:
   lint:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -19,6 +19,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo clippy -p kivy-time-core --all-targets --features failpoints -- -D warnings
       - run: cargo clippy -p kivy-time-core --all-targets --features io-uring,failpoints -- -D warnings
+      # What ships: no failpoints.
+      - run: cargo clippy -p kivy-time-cli --all-targets --features mimalloc,io-uring -- -D warnings
       # The SDK and wire crates are fully documented (missing_docs).
       - run: cargo doc --no-deps -p kivy-time-client -p kivy-time-proto
         env:
@@ -30,7 +32,7 @@ jobs:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@nextest
@@ -54,7 +56,7 @@ jobs:
   hygiene:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # tags, for semver-checks
       - uses: dtolnay/rust-toolchain@stable
@@ -73,7 +75,7 @@ jobs:
   coverage:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
@@ -82,7 +84,7 @@ jobs:
         with:
           tool: cargo-llvm-cov,nextest
       - run: cargo llvm-cov nextest --workspace --lcov --output-path lcov.info
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: lcov
           path: lcov.info
@@ -91,12 +93,13 @@ jobs:
   musl:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      # A failing third-party repo on the runner must not fail the job: install decides.
+      - run: (sudo apt-get update || true) && sudo apt-get install -y musl-tools
       - run: cargo test --workspace --target x86_64-unknown-linux-musl --features kivy-time-cli/mimalloc
 
   clients:
@@ -104,7 +107,7 @@ jobs:
     # frontend, each in its language's official image.
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p kivy-time-cli
@@ -115,7 +118,7 @@ jobs:
     # after a SIGKILL. memory, vlog and fjall, in group and async mode.
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p kivy-time-cli
@@ -124,26 +127,26 @@ jobs:
   examples:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 24 # global fetch and WebSocket
-      - run: sudo apt-get update && sudo apt-get install -y redis-tools
+          node-version: 26 # global fetch and WebSocket
+      - run: (sudo apt-get update || true) && sudo apt-get install -y redis-tools
       # Every example against a fresh server (Rust, Python, Node, shell).
       - run: examples/run.sh
 
   msrv:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@1.90
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.95
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --workspace
 
   deny:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
