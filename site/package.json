@@ -19,6 +19,9 @@
     "tar": "^8.2.3",
     "readdir-glob": {
       "minimatch": "^11.0.30"
+    },
+    "@nuxt/content": {
+      "zod": "^4.6.7"
     }
   }
 }
