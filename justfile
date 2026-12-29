@@ -6,6 +6,7 @@ lint:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
     cargo clippy -p kivy-time-core --all-targets --features failpoints -- -D warnings
+    cargo clippy -p kivy-time-cli --all-targets --features mimalloc,io-uring -- -D warnings
     RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p kivy-time-client -p kivy-time-proto
 
 test:

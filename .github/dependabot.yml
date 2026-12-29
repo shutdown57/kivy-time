@@ -1,5 +1,5 @@
 # Keeps the digest-pinned base images (Dockerfile), the SHA-pinned actions and
-# the Cargo dependencies current.
+# the Cargo and docs-site npm dependencies current.
 version: 2
 updates:
   - package-ecosystem: docker
@@ -9,6 +9,8 @@ updates:
     directory: /
     # dist generates release.yml (`dist generate`) and refuses an edited one.
     exclude-paths: [".github/workflows/release.yml"]
+    # Its "version" is the Rust toolchain: the msrv job must match rust-version.
+    ignore: [{ dependency-name: dtolnay/rust-toolchain }]
     schedule: { interval: weekly }
     groups:
       actions: { patterns: ["*"] }
@@ -17,4 +19,10 @@ updates:
     schedule: { interval: weekly }
     groups:
       cargo-minor:
+        update-types: [minor, patch]
+  - package-ecosystem: npm
+    directory: /site
+    schedule: { interval: weekly }
+    groups:
+      npm-minor:
         update-types: [minor, patch]
