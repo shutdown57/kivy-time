@@ -51,9 +51,9 @@ impl Server {
             format!("http.listen=\"127.0.0.1:{http}\""),
             "storage.shards=4".into(),
             "storage.wal_segment_bytes=4194304".into(),
-            // Fired events are kept 60 s (default 1 h), so retained data
-            // levels off early and any later RSS growth is a leak.
-            "events.replay_window_secs=60".into(),
+            // Fired events are kept 10 s (default 1 h), so retained data levels
+            // off during the warm-up and any later RSS growth is a leak.
+            "events.replay_window_secs=10".into(),
         ] {
             args.extend(set(s));
         }
@@ -130,7 +130,9 @@ fn key(w: u64, k: u64) -> String {
 type Acked = Arc<Mutex<HashMap<String, i64>>>;
 
 /// Writes increasing values round-robin over its keys, `Group` durability;
-/// every fifth key is due in a second and fires. Retries until acked.
+/// every fifth key is due in a second and fires. Such a key is left alone until
+/// it has fired: on a fast disk (tmpfs) the next round comes sooner and would
+/// push its due time out forever. Retries until acked.
 fn writer(
     path: PathBuf,
     w: u64,
@@ -139,13 +141,19 @@ fn writer(
 ) -> tokio::task::JoinHandle<u64> {
     tokio::spawn(async move {
         let mut c = connect(&path).await;
-        let mut n = 0u64;
+        let mut fired_by = HashMap::new();
+        let (mut n, mut writes) = (0u64, 0u64);
         while !stop.load(Ordering::Relaxed) {
             n += 1;
             let k = key(w, n % KEYS_PER_WRITER);
             let fire = n.is_multiple_of(5);
+            let now = Nanos::now().0;
+            if fire && fired_by.get(&k).is_some_and(|t| now < *t) {
+                continue;
+            }
             let at = if fire {
-                Nanos::now().0 + 1_000_000_000
+                fired_by.insert(k.clone(), now + 1_500_000_000); // due + slack
+                now + 1_000_000_000
             } else {
                 4_000_000_000_000_000_000
             };
@@ -158,13 +166,14 @@ fn writer(
             };
             match c.write(vec![op], Durability::Group).await {
                 Ok(r) if r[0].is_ok() => {
+                    writes += 1;
                     acked.lock().unwrap().insert(k, n.cast_signed());
                 }
                 Ok(r) => panic!("write {k}: {:?}", r[0]),
                 Err(_) => c = connect(&path).await, // server restarting
             }
         }
-        n
+        writes
     })
 }
 
