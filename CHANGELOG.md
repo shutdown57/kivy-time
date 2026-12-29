@@ -7,6 +7,12 @@ HTTP API versions are stated per release ([docs/versioning.md](docs/versioning.m
 
 ## [Unreleased]
 
+## [0.1.3](https://github.com/shutdown57/kivy-time/compare/v0.1.2...v0.1.3) - 2026-12-29
+
+### Other
+
+- let scheduled keys fire in the soak test on fast disks
+
 ## [0.1.2](https://github.com/shutdown57/kivy-time/compare/v0.1.1...v0.1.2) - 2026-12-29
 
 ### Fixed
