@@ -106,6 +106,13 @@ variants with the same binary:
 |---|---|---|
 | `latest`, `X.Y.Z`, `X.Y` | `distroless/static` | The default: no shell, smallest attack surface |
 | `alpine`, `X.Y.Z-alpine`, `X.Y-alpine` | Alpine | A shell and `apk`, for [hooks](events.md) that run scripts and for debugging |
+| `edge`, `edge-alpine` | As above | The latest `main`, not released: for trying changes, not for data you need |
+
+`X.Y.Z` never changes once published. `latest`, `alpine` and `X.Y` move to each
+new release, and also get a rebuild of the current one when its base image has a
+fixable high or critical vulnerability (checked weekly). So `X.Y` picks up
+security fixes when you pull; to choose every change yourself, pin `X.Y.Z` or a
+digest (`ghcr.io/shutdown57/kivy-time@sha256:…`).
 
 Both are multi-arch (amd64, arm64), carry SBOM and provenance attestations,
 and pass a smoke test and a Trivy scan before they are tagged. Data and the

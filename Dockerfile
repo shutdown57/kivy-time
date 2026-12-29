@@ -12,7 +12,8 @@
 # Base images are pinned by digest; Dependabot (.github/dependabot.yml) bumps them.
 
 FROM lukemathwalker/cargo-chef:0.1.79-rust-1.100.1-alpine3.25@sha256:efb07d69acd25ca09e810564f4c402d4383683337e95685c49ae118626995d8e AS chef
-RUN apk add --no-cache build-base
+RUN apk add --no-cache build-base \
+    && cargo install --locked cargo-auditable@0.7.8
 WORKDIR /src
 
 FROM chef AS planner
@@ -24,7 +25,8 @@ COPY --from=planner /src/recipe.json recipe.json
 # Dependencies only: cached until Cargo.lock changes.
 RUN cargo chef cook --release --locked --features kivy-time-cli/mimalloc --recipe-path recipe.json
 COPY . .
-RUN cargo build --release --locked -p kivy-time-cli --features kivy-time-cli/mimalloc \
+# auditable: records the crate list in the binary, so scans and the SBOM see it.
+RUN cargo auditable build --release --locked -p kivy-time-cli --features kivy-time-cli/mimalloc \
     && strip target/release/kivy-time \
     && mkdir /data
 
