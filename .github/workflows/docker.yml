@@ -1,36 +1,116 @@
 name: docker
-# Multi-arch images on ghcr.io in two variants: distroless (`:X.Y.Z`, `:latest`)
-# and Alpine (`:X.Y.Z-alpine`, `:alpine`). Each architecture builds on a native
-# runner (no QEMU), passes packaging/docker-smoke.sh and a Trivy scan, and is
-# pushed by digest; the merge job then tags the multi-arch index.
-# Pull requests build and test without pushing.
+# Multi-arch images on ghcr.io in two variants, distroless and Alpine (tags with
+# an `-alpine` suffix, and `alpine`). What runs, and the tags it moves:
+#   release tag    X.Y.Z, X.Y, latest / alpine, sha-*
+#   push to main   edge
+#   weekly refresh X.Y, latest / alpine; never X.Y.Z. Only when the published
+#                  image has a fixable high or critical CVE: rebuilds the latest
+#                  release's source with main's Dockerfile (newer base images).
+#   pull request, or a manual run off main: none, build and test only
+# Each architecture builds on a native runner (no QEMU), passes
+# packaging/docker-smoke.sh and a Trivy scan, and is pushed by digest; the merge
+# job then tags the multi-arch index.
 on:
   push:
+    branches: [main]
     tags: ["v*"]
-  pull_request:
-    paths:
+    paths: &paths # not applied to tag pushes
       - Dockerfile
       - .dockerignore
+      - Cargo.toml
       - Cargo.lock
       - "crates/**"
       - packaging/docker-smoke.sh
       - .github/workflows/docker.yml
+  pull_request:
+    paths: *paths
+  schedule:
+    - cron: "43 4 * * 3"
+  # A refresh now, on main; elsewhere its dry run.
   workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild the latest release even if its images scan clean
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: docker-${{ github.ref }}
+  group: docker-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   IMAGE: ghcr.io/${{ github.repository }}
   DESCRIPTION: "Temporal key/value database: keys map to times, with schedules and due-time events"
-  PUSH: ${{ github.event_name != 'pull_request' }}
+  LICENSES: MIT OR Apache-2.0
+  # Sets tag and sha to the newest vX.Y.Z. Git tags, not GitHub releases: the tag
+  # is there before its images are, the release only after.
+  LATEST: >-
+    read -r sha tag < <(git ls-remote --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" 'v*'
+    | sed -nE 's#^([0-9a-f]+)\trefs/tags/(v[0-9]+\.[0-9]+\.[0-9]+)(\^\{\})?$#\1 \2#p'
+    | sort -s -V -k2,2 | tail -n1) || true
+  PUSH: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
 
 jobs:
+  # What to build: the pushed commit, or for a refresh the latest release, if it
+  # needs one. `release` is empty except for a refresh.
+  plan:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      release: ${{ steps.latest.outputs.release }}
+    env:
+      REFRESH: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    steps:
+      - id: latest
+        if: env.REFRESH == 'true'
+        run: |
+          eval "$LATEST"
+          [ -n "$tag" ] || { echo "::error::no release tag"; exit 1; }
+          echo "release=$tag" >> "$GITHUB_OUTPUT"
+      - if: env.REFRESH == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # A scan that errors fails the job: it is not a clean result.
+      - if: env.REFRESH == 'true'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}:latest
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          format: json
+          output: latest.json
+      - if: env.REFRESH == 'true'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}:alpine
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          format: json
+          output: alpine.json
+      - id: plan
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          build=true
+          if [ "$REFRESH" = true ]; then
+            found=$(jq -rs '[.[].Results[]?.Vulnerabilities[]? | "\(.Severity) \(.VulnerabilityID) \(.PkgName)"] | unique[]' latest.json alpine.json)
+            echo "${found:-No fixable high or critical CVE in the published images.}" | tee -a "$GITHUB_STEP_SUMMARY"
+            [ -n "$found" ] || [ "$FORCE" = true ] || build=false
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -46,7 +126,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.plan.outputs.release }}
           persist-credentials: false
+      - if: needs.plan.outputs.release != ''
+        run: |
+          git fetch --depth=1 origin "$GITHUB_SHA"
+          git checkout FETCH_HEAD -- Dockerfile
+      - id: src
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       # A release tag must name the version the binary reports.
       - if: startsWith(github.ref, 'refs/tags/v')
         run: |
@@ -63,8 +150,20 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE }}
-          labels: org.opencontainers.image.description=${{ env.DESCRIPTION }}
-          annotations: org.opencontainers.image.description=${{ env.DESCRIPTION }}
+          # Only for the version label: the merge job tags.
+          tags: |
+            type=semver,pattern={{version}},value=${{ needs.plan.outputs.release }}
+            type=edge,enable=${{ github.event_name == 'push' }}
+            type=ref,event=branch
+            type=ref,event=pr
+          labels: |
+            org.opencontainers.image.description=${{ env.DESCRIPTION }}
+            org.opencontainers.image.licenses=${{ env.LICENSES }}
+            org.opencontainers.image.revision=${{ steps.src.outputs.sha }}
+          annotations: |
+            org.opencontainers.image.description=${{ env.DESCRIPTION }}
+            org.opencontainers.image.licenses=${{ env.LICENSES }}
+            org.opencontainers.image.revision=${{ steps.src.outputs.sha }}
       - id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -75,7 +174,10 @@ jobs:
           annotations: ${{ steps.meta.outputs.annotations }}
           outputs: ${{ env.PUSH == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=docker,name=kivy-time:test' }}
           cache-from: type=gha,scope=${{ matrix.variant }}-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.variant }}-${{ matrix.arch }}
+          # Only main's cache is readable from tags and pull requests.
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('type=gha,mode=max,scope={0}-{1}', matrix.variant, matrix.arch) || '' }}
+          # Its `apk upgrade` must fetch today's fixes, not a cached layer.
+          no-cache-filters: alpine
           provenance: ${{ env.PUSH == 'true' && 'mode=max' || 'false' }}
           sbom: ${{ env.PUSH == 'true' }}
       - name: image reference
@@ -106,9 +208,11 @@ jobs:
           retention-days: 1
 
   merge:
-    if: github.event_name != 'pull_request'
-    needs: build
+    # env is not available here: the same condition as PUSH.
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    needs: [plan, build]
     strategy:
+      fail-fast: false
       matrix:
         variant: [distroless, alpine]
     runs-on: ubuntu-24.04
@@ -129,8 +233,22 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # `latest` (distroless) and `alpine` go only to a release tag, not a
-      # prerelease or branch. Alpine never takes `latest`.
+      # A release published since `plan` owns the rolling tags now.
+      - if: needs.plan.outputs.release != ''
+        env:
+          RELEASE: ${{ needs.plan.outputs.release }}
+          SUFFIX: ${{ matrix.variant == 'alpine' && '-alpine' || '' }}
+        run: |
+          eval "$LATEST"
+          [ "$tag" = "$RELEASE" ] || { echo "::error::latest release is '$tag': not moving its tags to $RELEASE"; exit 1; }
+          {
+            echo "ANNOTATIONS<<EOF"
+            echo "org.opencontainers.image.version=${RELEASE#v}$SUFFIX"
+            echo "org.opencontainers.image.revision=$sha"
+            echo EOF
+          } >> "$GITHUB_ENV"
+      # `latest` (distroless) and `alpine` go only to a release or its refresh, not
+      # a prerelease or edge. Alpine never takes `latest`.
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         env:
@@ -142,11 +260,14 @@ jobs:
             suffix=${{ matrix.variant == 'alpine' && '-alpine' || '' }}
           tags: |
             type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=ref,event=branch
-            type=sha
-            type=raw,value=alpine,suffix=,enable=${{ matrix.variant == 'alpine' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-') }}
-          annotations: org.opencontainers.image.description=${{ env.DESCRIPTION }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.plan.outputs.release }}
+            type=edge,enable=${{ github.event_name == 'push' }}
+            type=sha,enable=${{ github.ref_type == 'tag' }}
+            type=raw,value=alpine,suffix=,enable=${{ matrix.variant == 'alpine' && (needs.plan.outputs.release != '' || (github.ref_type == 'tag' && !contains(github.ref, '-'))) }}
+          annotations: |
+            org.opencontainers.image.description=${{ env.DESCRIPTION }}
+            org.opencontainers.image.licenses=${{ env.LICENSES }}
+            ${{ env.ANNOTATIONS }}
       - id: index
         working-directory: /tmp/digests
         run: |
